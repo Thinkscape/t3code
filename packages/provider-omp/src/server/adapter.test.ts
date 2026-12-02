@@ -81,8 +81,14 @@ const modelSelection = (model: string): ModelSelection => ({
   model,
 });
 
-/** `unanswered` request types get no automatic response; the test emits it. */
-const makeFakeOmpWith = Effect.fnUntraced(function* (unanswered: ReadonlyArray<string>) {
+/**
+ * `unanswered` request types get no automatic response; the test emits it. `respond` supplies a
+ * request's response data; `undefined` keeps the default.
+ */
+const makeFakeOmpWith = Effect.fnUntraced(function* (
+  unanswered: ReadonlyArray<string>,
+  respond: (record: OmpRpcRecord) => unknown = () => undefined,
+) {
   const stdout = yield* Queue.unbounded<Uint8Array, Cause.Done>();
   const requests = yield* Queue.unbounded<OmpRpcRecord>();
   const emit = (record: OmpRpcRecord) =>
@@ -110,7 +116,8 @@ const makeFakeOmpWith = Effect.fnUntraced(function* (unanswered: ReadonlyArray<s
               if (record["type"] === "extension_ui_response") continue;
               if (unanswered.includes(String(record["type"]))) continue;
               const data =
-                record["type"] === "get_state"
+                respond(record) ??
+                (record["type"] === "get_state"
                   ? {
                       sessionFile: FAKE_SESSION_FILE,
                       isStreaming: false,
@@ -122,7 +129,7 @@ const makeFakeOmpWith = Effect.fnUntraced(function* (unanswered: ReadonlyArray<s
                     ? { entries: [], leafId: null }
                     : record["type"] === "get_available_models"
                       ? { models: [] }
-                      : {};
+                      : {});
               yield* emit({
                 type: "response",
                 id: record["id"],
@@ -148,7 +155,24 @@ const makeFakeOmpWith = Effect.fnUntraced(function* (unanswered: ReadonlyArray<s
         if (request["type"] === type) return request;
       }
     });
-  return { spawner, emit, takeRequest, closeStdout: Queue.end(stdout), lastEnv: () => lastEnv };
+  /** Every request up to and including the next one `done` accepts. */
+  const takeRequestsThrough = (done: (request: OmpRpcRecord) => boolean) =>
+    Effect.gen(function* () {
+      const taken: Array<OmpRpcRecord> = [];
+      while (true) {
+        const request = yield* Queue.take(requests);
+        taken.push(request);
+        if (done(request)) return taken;
+      }
+    });
+  return {
+    spawner,
+    emit,
+    takeRequest,
+    takeRequestsThrough,
+    closeStdout: Queue.end(stdout),
+    lastEnv: () => lastEnv,
+  };
 });
 const makeFakeOmp = makeFakeOmpWith([]);
 type FakeOmp = Effect.Success<typeof makeFakeOmp>;
@@ -2101,6 +2125,193 @@ describe("OmpAdapterV2 background work after the agent yields", () => {
       assert.isFalse(yield* runtime.hasPendingBackgroundWork ?? Effect.succeed(true));
       for (const frame of afterYield) yield* fake.emit(frame);
       assert.equal(yield* Queue.size(offers), 0);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+});
+
+const resumeTurn = Effect.fnUntraced(function* (
+  runtime: ProviderAdapter.ProviderAdapterV2SessionRuntime,
+  providerThread: OrchestrationV2ProviderThread,
+  runOrdinal: number,
+) {
+  const appThread = yield* makeAppThread("default");
+  const runId = RunId.make(`run:${THREAD_ID}:${runOrdinal}`);
+  assert.isDefined(runtime.resumeTurn);
+  yield* runtime.resumeTurn!({
+    appThread,
+    threadId: THREAD_ID,
+    runId,
+    runOrdinal,
+    providerTurnOrdinal: runOrdinal,
+    attemptId: RunAttemptId.make(`run-attempt:${runId}:1`),
+    rootNodeId: NodeId.make(`node:${runId}:root`),
+    providerThread,
+    messageId: `message:${THREAD_ID}:${runOrdinal}` as never,
+    modelSelection: modelSelection("default"),
+    runtimePolicy,
+  });
+});
+
+describe("OmpAdapterV2 resume", () => {
+  it.effect("continues a stopped run with omp's resume and ends at the agent's yield", () =>
+    Effect.gen(function* () {
+      const fake = yield* makeFakeOmp;
+      const { runtime, takeEvent } = yield* openRuntime(fake);
+      const providerThread = yield* runtime.ensureThread({
+        threadId: THREAD_ID,
+        modelSelection: modelSelection("default"),
+        runtimePolicy,
+      });
+      yield* resumeTurn(runtime, providerThread, 1);
+      const sent = yield* fake.takeRequestsThrough((request) => request["type"] === "resume");
+      assert.isFalse(sent.some((request) => request["type"] === "prompt"));
+      yield* fake.emit({ type: "agent_start" });
+      yield* fake.emit({ type: "agent_end", isTerminal: true, yielded: true, messages: [] });
+      const terminal = yield* takeEvent((event) => event.type === "turn.terminal");
+      assert.isTrue(terminal.type === "turn.terminal" && terminal.status === "completed");
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("fails the run with omp's reason when there is nothing to resume", () =>
+    Effect.gen(function* () {
+      const fake = yield* makeFakeOmpWith(["resume"]);
+      const { runtime, takeEvent } = yield* openRuntime(fake);
+      const providerThread = yield* runtime.ensureThread({
+        threadId: THREAD_ID,
+        modelSelection: modelSelection("default"),
+        runtimePolicy,
+      });
+      yield* resumeTurn(runtime, providerThread, 1);
+      yield* fake.takeRequest("resume");
+      yield* fake.emit({
+        type: "response",
+        command: "resume",
+        success: false,
+        error: "Nothing to resume",
+      });
+      const terminal = yield* takeEvent((event) => event.type === "turn.terminal");
+      assert.isTrue(
+        terminal.type === "turn.terminal" &&
+          terminal.status === "failed" &&
+          terminal.failure.message === "Nothing to resume",
+      );
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+});
+
+describe("OmpAdapterV2 speed", () => {
+  const SOL = {
+    provider: "openai-codex",
+    id: "gpt-6.2-sol",
+    api: "openai-codex-responses",
+    identity: { class: "openai" },
+    serviceTiers: ["priority", "ultrafast"],
+    contextWindow: 400_000,
+  };
+  const makeSpeedFake = (ultrafastTakes: boolean) => {
+    let fastModeEnabled = false;
+    return makeFakeOmpWith([], (record) => {
+      switch (record["type"]) {
+        case "get_available_models":
+          return { models: [SOL] };
+        case "set_model":
+          return SOL;
+        case "set_fast_mode":
+          fastModeEnabled = record["enabled"] === true;
+          return { enabled: fastModeEnabled, active: fastModeEnabled };
+        case "prompt":
+          if (record["message"] === "/ultrafast on") fastModeEnabled = ultrafastTakes;
+          return undefined;
+        case "get_state":
+          return {
+            sessionFile: FAKE_SESSION_FILE,
+            isStreaming: false,
+            isSettled: true,
+            hasPendingAsyncWork: false,
+            queuedMessageCount: 0,
+            fastModeEnabled,
+          };
+        default:
+          return undefined;
+      }
+    });
+  };
+  const speed = (value?: string): ModelSelection => ({
+    ...modelSelection("openai-codex/gpt-6.2-sol"),
+    ...(value === undefined ? {} : { options: [{ id: "serviceTier", value }] }),
+  });
+  const isTurnPrompt = (request: OmpRpcRecord) =>
+    request["type"] === "prompt" && request["message"] === "Hello";
+
+  it.effect("sets omp's tier only when the picked speed changes, and back to Standard", () =>
+    Effect.gen(function* () {
+      const fake = yield* makeSpeedFake(true);
+      const { runtime, takeEvent } = yield* openRuntime(fake, "openai-codex/gpt-6.2-sol");
+      const providerThread = yield* runtime.ensureThread({
+        threadId: THREAD_ID,
+        modelSelection: speed(),
+        runtimePolicy,
+      });
+      // registerThread ends with get_entries; later requests belong to the turns.
+      yield* fake.takeRequestsThrough((request) => request["type"] === "get_entries");
+      const turn = (selection: ModelSelection, ordinal: number) =>
+        Effect.gen(function* () {
+          yield* startTurn(
+            runtime,
+            providerThread,
+            selection.model,
+            [],
+            "Hello",
+            selection,
+            ordinal,
+          );
+          const sent = yield* fake.takeRequestsThrough(isTurnPrompt);
+          yield* fake.emit({ type: "prompt_result", status: "completed", sessionSettled: false });
+          yield* takeEvent((event) => event.type === "turn.terminal");
+          // Turn ends read get_state too; the refusal test covers Ultrafast's read-back.
+          return sent.flatMap((request) =>
+            request["type"] === "set_fast_mode"
+              ? [`set_fast_mode ${String(request["enabled"])}`]
+              : request["type"] === "prompt" && !isTurnPrompt(request)
+                ? [String(request["message"])]
+                : [],
+          );
+        });
+      assert.deepStrictEqual(yield* turn(speed("priority"), 1), ["set_fast_mode true"]);
+      assert.deepStrictEqual(yield* turn(speed("priority"), 2), []);
+      assert.deepStrictEqual(yield* turn(speed("ultrafast"), 3), [
+        "set_fast_mode false",
+        "/ultrafast on",
+      ]);
+      // A selection without the option turns off a tier T3 set.
+      assert.deepStrictEqual(yield* turn(speed(), 4), ["set_fast_mode false"]);
+      assert.deepStrictEqual(yield* turn(speed(), 5), []);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("refuses the turn when omp does not take Ultrafast", () =>
+    Effect.gen(function* () {
+      const fake = yield* makeSpeedFake(false);
+      const { runtime } = yield* openRuntime(fake, "openai-codex/gpt-6.2-sol");
+      const providerThread = yield* runtime.ensureThread({
+        threadId: THREAD_ID,
+        modelSelection: speed(),
+        runtimePolicy,
+      });
+      const result = yield* startTurn(
+        runtime,
+        providerThread,
+        "openai-codex/gpt-6.2-sol",
+        [],
+        "Hello",
+        speed("ultrafast"),
+      ).pipe(Effect.flip);
+      assert.equal(result._tag, "ProviderAdapterTurnStartError");
+      const cause: unknown = result.cause;
+      assert.isTrue(
+        Predicate.hasProperty(cause, "detail") &&
+          cause.detail === "Ultrafast is unavailable for the current model.",
+      );
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 });
