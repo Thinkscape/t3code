@@ -7,6 +7,8 @@ import {
 import { createModelCapabilities, getModelSelectionStringOptionValue } from "@t3tools/shared/model";
 import * as Predicate from "effect/Predicate";
 
+import { ompServiceTierDescriptor } from "./serviceTiers.ts";
+
 // OMP declares the model-specific effort vocabulary in thinking.efforts.
 const OMP_THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 
@@ -50,25 +52,32 @@ export const BASE_OMP_MODEL_CAPABILITIES: ModelCapabilities = createModelCapabil
   optionDescriptors: [OMP_MODE_DESCRIPTOR],
 });
 
-export function thinkingCapabilitiesForOmpModel(
+/** Thinking levels, omp's `/fast` speed tiers and the Plan mode `model` (an omp catalog record) offers. */
+export function ompModelCapabilities(
   model: unknown,
   defaultThinkingLevel: unknown,
 ): ModelCapabilities {
   const levels = supportedOmpThinkingLevelsFromModel(model);
-  if (levels.length === 0) return BASE_OMP_MODEL_CAPABILITIES;
+  const speed = ompServiceTierDescriptor(model);
+  if (levels.length === 0 && speed === undefined) return BASE_OMP_MODEL_CAPABILITIES;
   const defaultLevel = clampOmpThinkingLevel(defaultThinkingLevel, levels);
   return createModelCapabilities({
     optionDescriptors: [
-      {
-        id: "thinking",
-        label: "Thinking",
-        type: "select",
-        options: levels.map((level): ProviderOptionChoice => ({
-          id: level,
-          label: OMP_THINKING_LEVEL_LABELS[level],
-          ...(level === defaultLevel ? { isDefault: true } : {}),
-        })),
-      },
+      ...(levels.length === 0
+        ? []
+        : [
+            {
+              id: "thinking",
+              label: "Thinking",
+              type: "select",
+              options: levels.map((level): ProviderOptionChoice => ({
+                id: level,
+                label: OMP_THINKING_LEVEL_LABELS[level],
+                ...(level === defaultLevel ? { isDefault: true } : {}),
+              })),
+            } satisfies ProviderOptionDescriptor,
+          ]),
+      ...(speed === undefined ? [] : [speed]),
       OMP_MODE_DESCRIPTOR,
     ],
   });
