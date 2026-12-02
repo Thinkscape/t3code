@@ -38,10 +38,7 @@ import {
   enrichProviderSnapshotWithVersionAdvisory,
   type ProviderMaintenanceCapabilities,
 } from "@t3tools/provider-core/server/maintenanceResolver";
-import {
-  BASE_OMP_MODEL_CAPABILITIES,
-  thinkingCapabilitiesForOmpModel,
-} from "./thinkingCapabilities.ts";
+import { BASE_OMP_MODEL_CAPABILITIES, ompModelCapabilities } from "./thinkingCapabilities.ts";
 import {
   parseOmpDiscoveredCommands,
   withOmpBuiltinSlashCommands,
@@ -118,7 +115,7 @@ function parseDiscoveredModels(
       name: recordString(model, "name") ?? slug,
       subProvider: provider,
       isCustom: false,
-      capabilities: thinkingCapabilitiesForOmpModel(
+      capabilities: ompModelCapabilities(
         model,
         provider === activeProvider && id === activeModelId
           ? recordString(state, "thinkingLevel")

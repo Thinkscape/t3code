@@ -33,6 +33,15 @@ import {
   OMP_MODE_OPTION_ID,
   OMP_PLAN_MODE,
 } from "./thinkingCapabilities.ts";
+import {
+  OMP_FAST_SERVICE_TIER,
+  OMP_STANDARD_SERVICE_TIER,
+  OMP_ULTRAFAST_SERVICE_TIER,
+  ompServiceTierFamily,
+  ompServiceTierSelection,
+  type OmpServiceTier,
+  type OmpServiceTierFamily,
+} from "./serviceTiers.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NodeUtil from "node:util";
 import * as Hash from "effect/Hash";
@@ -633,6 +642,8 @@ interface ActiveOmpTurn {
   adoptedWake: boolean;
   /** Started for an omp-started run; there is no prompt, so its agent's yield ends it. */
   readonly continuation: boolean;
+  /** Started by omp's `resume` (T3's Resume after a stop): no prompt_result follows either. */
+  readonly resumed: boolean;
   /** Admitted prompts whose `prompt_result` has not arrived; the turn ends only at zero. */
   admittedPrompts: number;
   readonly promptMayBeCommandOnly: boolean;
@@ -913,6 +924,9 @@ export const makeOmpAdapterV2 = Effect.fn("makeOmpAdapterV2")(function* (
       let baselineThinking: string | null = null;
       let contextWindow: number | null = null;
       const modelContextWindows = new Map<string, number>();
+      const modelServiceTierFamilies = new Map<string, OmpServiceTierFamily | undefined>();
+      // The tier T3 last set per family in this native session; omp restores a session's own.
+      const appliedServiceTiers = new Map<OmpServiceTierFamily, OmpServiceTier>();
       let modelsDiscovered = false;
       // Prompt ACKs lack IDs; retain session send order and ownership so late ACKs cannot affect new turns.
       const pendingPromptResponses: Array<OmpPromptSend> = [];
@@ -1061,11 +1075,13 @@ export const makeOmpAdapterV2 = Effect.fn("makeOmpAdapterV2")(function* (
         return value === undefined ? undefined : Math.max(0, Math.trunc(value));
       };
 
-      const rememberModelContextWindow = (model: unknown): number | null => {
+      const rememberModel = (model: unknown): number | null => {
         const provider = recordString(model, "provider");
         const id = recordString(model, "id");
+        if (provider === undefined || id === undefined) return null;
+        modelServiceTierFamilies.set(`${provider}/${id}`, ompServiceTierFamily(model));
         const capacity = nonNegativeInteger(model, "contextWindow");
-        if (provider !== undefined && id !== undefined && capacity !== undefined && capacity > 0) {
+        if (capacity !== undefined && capacity > 0) {
           modelContextWindows.set(`${provider}/${id}`, capacity);
           return capacity;
         }
@@ -3388,7 +3404,7 @@ export const makeOmpAdapterV2 = Effect.fn("makeOmpAdapterV2")(function* (
               provider !== undefined && modelId !== undefined ? { provider, modelId } : null;
             baselineThinking = recordString(event, "thinkingLevel") ?? null;
             appliedThinking = baselineThinking;
-            contextWindow = rememberModelContextWindow(model);
+            contextWindow = rememberModel(model);
             if (appliedModel !== null) {
               const updatedAt = yield* DateTime.now;
               sessionEntity = { ...sessionEntity, model: appliedModel, updatedAt };
@@ -3699,10 +3715,11 @@ export const makeOmpAdapterV2 = Effect.fn("makeOmpAdapterV2")(function* (
             return;
           }
           case "agent_end": {
-            // An omp-started run has no prompt_result; its agent's yield ends the continuation.
+            // A run started without a prompt (omp's own, or `resume`) has no prompt_result; its
+            // agent's yield ends it.
             if (
               turn === null ||
-              !turn.continuation ||
+              (!turn.continuation && !turn.resumed) ||
               !ompAgentEndYielded(event) ||
               promptsOutstanding(turn)
             )
@@ -3734,6 +3751,16 @@ export const makeOmpAdapterV2 = Effect.fn("makeOmpAdapterV2")(function* (
           }
           case "response": {
             const command = recordString(event, "command");
+            if (command === "resume") {
+              // `resume` fails before any run starts, e.g. with nothing to resume.
+              if (event["success"] !== false || turn === null || !turn.resumed) return;
+              turn.failure = makeProviderFailure({
+                message: recordString(event, "error") ?? "Omp could not resume the conversation.",
+                class: "provider_error",
+              });
+              if (state !== null) yield* finalizeTurn(state);
+              return;
+            }
             if (command === "compact") {
               const pendingCompact = pendingCompactResponses.shift();
               const compactTurn =
@@ -4083,6 +4110,7 @@ export const makeOmpAdapterV2 = Effect.fn("makeOmpAdapterV2")(function* (
           baselineModel = null;
           baselineThinking = null;
           contextWindow = null;
+          appliedServiceTiers.clear();
           const result = yield* lifecycleRequest(
             resumeId != null
               ? { type: "switch_session", sessionPath: resumeId }
@@ -4101,11 +4129,11 @@ export const makeOmpAdapterV2 = Effect.fn("makeOmpAdapterV2")(function* (
           );
           const models = recordField(modelsData, "models");
           if (Array.isArray(models)) {
-            for (const model of models) rememberModelContextWindow(model);
+            for (const model of models) rememberModel(model);
             modelsDiscovered = true;
           }
         }
-        contextWindow = rememberModelContextWindow(recordField(stateData, "model"));
+        contextWindow = rememberModel(recordField(stateData, "model"));
         // Capture each baseline before applying selections so our own choices cannot become Omp defaults.
         if (baselineModel === null && appliedModel === null) {
           const stateModel = recordField(stateData, "model");
@@ -4181,7 +4209,7 @@ export const makeOmpAdapterV2 = Effect.fn("makeOmpAdapterV2")(function* (
           if (appliedModel !== null && baselineModel !== null) {
             const restoredModel = yield* request({ type: "set_model", ...baselineModel });
             appliedThinking = null;
-            contextWindow = rememberModelContextWindow(restoredModel);
+            contextWindow = rememberModel(restoredModel);
             appliedModel = null;
             const updatedAt = yield* DateTime.now;
             sessionEntity = { ...sessionEntity, model: OMP_INHERIT_MODEL_SLUG, updatedAt };
@@ -4213,7 +4241,7 @@ export const makeOmpAdapterV2 = Effect.fn("makeOmpAdapterV2")(function* (
           });
           // Omp resets thinking to the target model's configured default on set_model.
           appliedThinking = null;
-          contextWindow = rememberModelContextWindow(selectedModel);
+          contextWindow = rememberModel(selectedModel);
           appliedModel = modelSelection.model;
           const updatedAt = yield* DateTime.now;
           sessionEntity = { ...sessionEntity, model: modelSelection.model, updatedAt };
@@ -4231,6 +4259,36 @@ export const makeOmpAdapterV2 = Effect.fn("makeOmpAdapterV2")(function* (
           yield* request({ type: "set_thinking_level", level: thinking });
           appliedThinking = thinking;
         }
+        // The picker's speed is omp's per-family `/fast` tier. Only a change from what T3 last set
+        // is sent: an explicit enable re-arms omp's Anthropic fallback, and a typed /fast stands
+        // until the picker changes.
+        const currentModel =
+          appliedModel ??
+          (baselineModel === null ? null : `${baselineModel.provider}/${baselineModel.modelId}`);
+        const family =
+          currentModel === null ? undefined : modelServiceTierFamilies.get(currentModel);
+        if (family === undefined) return;
+        const knownTier = appliedServiceTiers.get(family);
+        const tier =
+          ompServiceTierSelection(modelSelection) ??
+          (knownTier === undefined || knownTier === OMP_STANDARD_SERVICE_TIER
+            ? undefined
+            : OMP_STANDARD_SERVICE_TIER);
+        if (tier === undefined || tier === knownTier) return;
+        if (tier === OMP_ULTRAFAST_SERVICE_TIER) {
+          // omp has no RPC command for Ultrafast; its `/ultrafast` reports a refusal only as text,
+          // and get_state shows Fast and Ultrafast alike, so start from Standard and read it back.
+          yield* request({ type: "set_fast_mode", enabled: false });
+          appliedServiceTiers.set(family, OMP_STANDARD_SERVICE_TIER);
+          yield* request({ type: "prompt", message: "/ultrafast on" });
+          const state = yield* request({ type: "get_state" });
+          if (recordField(state, "fastModeEnabled") !== true) {
+            return yield* protocolError("Ultrafast is unavailable for the current model.");
+          }
+        } else {
+          yield* request({ type: "set_fast_mode", enabled: tier === OMP_FAST_SERVICE_TIER });
+        }
+        appliedServiceTiers.set(family, tier);
       });
 
       const resolvePromptPayload = Effect.fnUntraced(function* (
@@ -4321,6 +4379,7 @@ export const makeOmpAdapterV2 = Effect.fn("makeOmpAdapterV2")(function* (
                 }),
             ),
           ),
+        resumeTurn: (turnInput) => runtime.startTurn(ProviderAdapter.resumeTurnInput(turnInput)),
         compactThread: (turnInput) =>
           runtime.startTurn({
             ...turnInput,
@@ -4351,6 +4410,7 @@ export const makeOmpAdapterV2 = Effect.fn("makeOmpAdapterV2")(function* (
             const continuation =
               turnInput.message.createdBy === "agent" &&
               turnInput.message.creationSource === "provider";
+            const resumed = turnInput.resume === true;
             if (!continuation) yield* applySelection(turnInput.modelSelection);
             if (turnInput.appThread.title !== appliedSessionName) {
               yield* request({
@@ -4365,11 +4425,10 @@ export const makeOmpAdapterV2 = Effect.fn("makeOmpAdapterV2")(function* (
             }
             // Resolve attachments before turn installation so failures cannot strand activeTurn.
             // Inject instructions through before_agent_start; wrapping user text breaks slash-command expansion.
-            const compactCommand = continuation
-              ? null
-              : parseOmpCompactCommand(turnInput.message.text);
+            const compactCommand =
+              continuation || resumed ? null : parseOmpCompactCommand(turnInput.message.text);
             const payload =
-              !continuation && compactCommand === null
+              !continuation && !resumed && compactCommand === null
                 ? yield* resolvePromptPayload(turnInput.message.text, turnInput.message.attachments)
                 : null;
             const startedAt = yield* DateTime.now;
@@ -4402,6 +4461,7 @@ export const makeOmpAdapterV2 = Effect.fn("makeOmpAdapterV2")(function* (
               sawAgentActivity: false,
               adoptedWake: false,
               continuation,
+              resumed,
               admittedPrompts: 0,
               promptMayBeCommandOnly:
                 compactCommand !== null || (payload?.message.trimStart().startsWith("/") ?? false),
@@ -4443,6 +4503,9 @@ export const makeOmpAdapterV2 = Effect.fn("makeOmpAdapterV2")(function* (
                   providerTurnId: providerTurn.id,
                   kind: "turn_start",
                 });
+              } else if (resumed) {
+                // omp re-runs an unanswered prompt, or tells the agent to continue.
+                yield* connection.send({ type: "resume" });
               } else if (payload !== null) {
                 yield* sendPrompt({
                   providerTurnId: providerTurn.id,
