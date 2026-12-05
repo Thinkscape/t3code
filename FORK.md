@@ -60,17 +60,18 @@ Fork-owned (upstream never touches them):
 
 Upstream-owned files the fork edits, and why:
 
-| File                                                                    | Commit | Why                                                                                                            |
-| ----------------------------------------------------------------------- | ------ | -------------------------------------------------------------------------------------------------------------- |
-| `packages/contracts/src/usage.ts`                                       | 2      | Adds `omp` to `UsageProviderKind`; omp usage and limits are reported under it.                                 |
-| `apps/web/src/components/usage/usageProviders.ts`                       | 2      | Label and color for `omp`. The map is exhaustive over `UsageProviderKind`, so it fails to compile without it.  |
-| `apps/mobile/src/features/usage/usageProviders.ts`, `providerColors.ts` | 2      | Label (first) and color (second; upstream moved the colors there in 0.1.11) for `omp`, same reason as web.     |
-| `apps/server/src/provider/builtInDrivers.ts`                            | 4      | Registers `OmpDriver` as a built-in and usage driver.                                                          |
-| `apps/server/package.json`                                              | 4, 5   | `@t3tools/provider-omp` dependency; `record:omp-replay` script, which is also the recorder's knip entry point. |
-| `packages/client-runtime/package.json`, `src/providerClients.ts`        | 4      | Registers `ompClient` so clients built from this tree show omp settings and icons.                             |
-| `packages/contracts/src/settings.ts`                                    | 4      | Adds `omp` to `DEFAULT_DISABLED_PROVIDER_DRIVERS`, matching the driver's decoding default.                     |
-| `package.json`                                                          | 7      | The `omp:gates` script.                                                                                        |
-| `pnpm-lock.yaml`                                                        | 3, 4   | Importer entries for the new workspace package and its dependents. Always regenerated, never merged by hand.   |
+| File                                                                       | Commit | Why                                                                                                            |
+| -------------------------------------------------------------------------- | ------ | -------------------------------------------------------------------------------------------------------------- |
+| `packages/contracts/src/usage.ts`                                          | 2      | Adds `omp` to `UsageProviderKind`; omp usage and limits are reported under it.                                 |
+| `apps/web/src/components/usage/usageProviders.ts`                          | 2      | Label and color for `omp`. The map is exhaustive over `UsageProviderKind`, so it fails to compile without it.  |
+| `apps/mobile/src/features/usage/usageProviders.ts`, `providerColors.ts`    | 2      | Label (first) and color (second; upstream moved the colors there in 0.1.11) for `omp`, same reason as web.     |
+| `apps/mobile-nitro/src/features/usage/usageProviders.ts`, `usageColors.ts` | 2      | The same label and color in upstream's second mobile app (added in 0.1.14).                                    |
+| `apps/server/src/provider/builtInDrivers.ts`                               | 4      | Registers `OmpDriver` as a built-in and usage driver.                                                          |
+| `apps/server/package.json`                                                 | 4, 5   | `@t3tools/provider-omp` dependency; `record:omp-replay` script, which is also the recorder's knip entry point. |
+| `packages/client-runtime/package.json`, `src/providerClients.ts`           | 4      | Registers `ompClient` so clients built from this tree show omp settings and icons.                             |
+| `packages/contracts/src/settings.ts`                                       | 4      | Adds `omp` to `DEFAULT_DISABLED_PROVIDER_DRIVERS`, matching the driver's decoding default.                     |
+| `package.json`                                                             | 7      | The `omp:gates` script.                                                                                        |
+| `pnpm-lock.yaml`                                                           | 3, 4   | Importer entries for the new workspace package and its dependents. Always regenerated, never merged by hand.   |
 
 ## Catching up with upstream
 
