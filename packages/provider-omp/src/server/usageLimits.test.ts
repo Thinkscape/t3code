@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- The test recomputes the mapper's account hash.
+// oxlint-disable effecttsgo/node-builtin-import -- The test recomputes the mapper's account hash.
 import * as NodeCrypto from "node:crypto";
 
 import { describe, expect, it } from "@effect/vitest";

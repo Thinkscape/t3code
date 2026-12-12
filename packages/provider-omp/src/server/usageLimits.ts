@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Account ids are hashed synchronously inside a pure mapper.
+// oxlint-disable effecttsgo/node-builtin-import -- Account ids are hashed synchronously inside a pure mapper.
 import * as NodeCrypto from "node:crypto";
 
 import type { ServerProviderUsageLimits, ServerProviderUsageWindow } from "@t3tools/contracts";

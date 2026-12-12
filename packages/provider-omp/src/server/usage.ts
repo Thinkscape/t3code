@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Usage directory resolution has no FileSystem service; native OMP selects existing XDG roots synchronously.
+// oxlint-disable effecttsgo/node-builtin-import -- Usage directory resolution has no FileSystem service; native OMP selects existing XDG roots synchronously.
 import * as Effect from "effect/Effect";
 import * as NodeFS from "node:fs";
 import * as Option from "effect/Option";

@@ -1,8 +1,9 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Normalization rewrites plain frames outside Effect.
+// oxlint-disable effecttsgo/node-builtin-import -- Normalization rewrites plain frames outside Effect.
 // Records an omp replay fixture from the real `omp --mode rpc-ui` and writes it only once it replays as
 // OmpReplayFixtures.integration.test.ts does. One case per run: `node scripts/record-omp-rpc-replay-fixture.ts
 // --scenario <fixture|status_discovery> [--verify] [--out <file>] [--scratch <dir>]`; no --scenario lists the cases.
 import { pipe } from "effect/Function";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import type { ProviderReplayEntry, ProviderReplayTranscript } from "@t3tools/contracts";
 import * as Console from "effect/Console";
@@ -36,7 +37,10 @@ import { provideDeterministicTestRuntime } from "../src/orchestration-v2/testkit
 import { OMP_REPLAY_FIXTURES } from "../src/orchestration-v2/testkit/fixtures/omp/index.ts";
 import { materializeFixtureInput } from "../src/orchestration-v2/testkit/fixtures/shared.ts";
 import { runReplayFixture } from "../src/orchestration-v2/testkit/ProviderReplayFixtures.ts";
-import { runOrchestratorV2ProviderReplayScenario } from "../src/orchestration-v2/testkit/ProviderReplayHarness.ts";
+import {
+  enabledInstanceSettings,
+  runOrchestratorV2ProviderReplayScenario,
+} from "../src/orchestration-v2/testkit/ProviderReplayHarness.ts";
 import { makeCheckpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
 
 // Keep user skills, rules, context files and extensions out of the recording; the T3 extension
@@ -354,11 +358,11 @@ const makeScratch = Effect.gen(function* () {
 });
 
 /** Writes the fixture, replays it as the integration test does, and restores the old one on failure. */
-const writeVerified = Effect.fn("writeVerified")(function* <E>(input: {
+const writeVerified = Effect.fn("writeVerified")(function* <E, R>(input: {
   readonly outputPath: string;
   readonly scratch: string;
   readonly ndjson: string;
-  readonly verify: Effect.Effect<void, E>;
+  readonly verify: Effect.Effect<unknown, E, R>;
 }) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -389,7 +393,7 @@ const recordFixture = Effect.gen(function* () {
     buildInput: fixture.buildInput,
     driver: { ...variant, transcriptFile: NodeURL.pathToFileURL(outputPath) },
     harness: OmpOrchestratorReplayHarness,
-  }).pipe(Effect.provide(NodeServices.layer));
+  });
   if (verifyOnly) {
     yield* verify;
     yield* Console.log(`Replayed ${outputPath}`);
@@ -426,8 +430,6 @@ const recordFixture = Effect.gen(function* () {
       makeOmpRecordingSpawner(live, entries),
     ),
   ).pipe(Layer.provide(NodeServices.layer));
-  const continuationOptions =
-    variant.runContinuationWorker === true ? { runContinuationWorker: true } : {};
 
   yield* Effect.gen(function* () {
     yield* followWallClock.pipe(Effect.forkScoped);
@@ -457,7 +459,7 @@ const recordFixture = Effect.gen(function* () {
             spawner: layerRecordingSpawner,
           }),
       },
-      continuationOptions,
+      { settings: enabledInstanceSettings(variant) },
     );
   }).pipe(
     Effect.scoped,
@@ -541,6 +543,6 @@ const recordStatusDiscovery = Effect.gen(function* () {
 await Effect.runPromise(
   (scenario === STATUS_DISCOVERY_SCENARIO ? recordStatusDiscovery : recordFixture).pipe(
     Effect.scoped,
-    Effect.provide(NodeServices.layer),
+    Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layerSecureRandom)),
   ),
 );

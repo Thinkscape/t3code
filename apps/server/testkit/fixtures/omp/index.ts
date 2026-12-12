@@ -104,7 +104,7 @@ export const OMP_REPLAY_FIXTURES: ReadonlyArray<OrchestratorReplayFixture> = [
     "omp_background_job_wake",
     ompBackgroundJobWakeInput,
     "./background_job_wake/transcript.ndjson",
-    { runContinuationWorker: true, assertOutput: assertOmpBackgroundJobWakeOutput },
+    { assertOutput: assertOmpBackgroundJobWakeOutput },
   ),
   ompFixture("omp_todo_list", ompTodoListInput, "./todo_list/transcript.ndjson", {
     assertOutput: assertOmpTodoListOutput,

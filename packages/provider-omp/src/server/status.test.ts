@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- The recorded fixture is read synchronously at module load.
+// oxlint-disable effecttsgo/node-builtin-import -- The recorded fixture is read synchronously at module load.
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import * as Cause from "effect/Cause";
