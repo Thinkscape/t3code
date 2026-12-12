@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Fixtures are read synchronously at module load.
+// oxlint-disable effecttsgo/node-builtin-import -- Fixtures are read synchronously at module load.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import { expect, it } from "@effect/vitest";

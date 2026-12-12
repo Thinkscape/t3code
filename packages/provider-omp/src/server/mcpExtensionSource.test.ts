@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Execute the shipped extension at its native JavaScript boundary.
+// oxlint-disable effecttsgo/node-builtin-import -- Execute the shipped extension at its native JavaScript boundary.
 import { expect, it } from "@effect/vitest";
 import * as NodeModule from "node:module";
 import * as NodePath from "node:path";

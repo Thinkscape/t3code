@@ -1,5 +1,6 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Fixtures are read synchronously at module load.
+// oxlint-disable effecttsgo/node-builtin-import -- Fixtures are read synchronously at module load.
 import { assert, describe, it } from "@effect/vitest";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
@@ -54,11 +55,10 @@ import {
 } from "./mcpExtensionSource.ts";
 
 const layerTest = Layer.mergeAll(
-  NodeServices.layer,
   IdAllocator.layer,
   McpProviderSessions.layer,
-  TestProviderHost.layer().pipe(Layer.provide(NodeServices.layer)),
-);
+  TestProviderHost.layer(),
+).pipe(Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));
 
 const decodeJsonLine = Schema.decodeSync(Schema.fromJsonString(Schema.Unknown));
 const encodeJsonLine = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));

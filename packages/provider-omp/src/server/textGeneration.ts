@@ -91,19 +91,17 @@ export const makeOmpTextGeneration = Effect.fn("makeOmpTextGeneration")(function
       // Provider failures (bad key, rate limit, 5xx) arrive on the assistant
       // `message_end`. Keep only the latest, since Omp can retry and still answer.
       let turnError: string | undefined;
-      yield* Effect.gen(function* () {
-        while (true) {
-          const event = yield* Queue.take(connection.events);
-          if (event["type"] === "session_settled") return;
-          const message = event["message"];
-          if (event["type"] === "message_end" && ompRecordString(message, "role") === "assistant") {
-            turnError =
-              ompRecordString(message, "stopReason") === "error"
-                ? ompTurnErrorDetail(ompRecordString(message, "errorMessage"))
-                : undefined;
-          }
+      while (true) {
+        const event = yield* Queue.take(connection.events);
+        if (event["type"] === "session_settled") break;
+        const message = event["message"];
+        if (event["type"] === "message_end" && ompRecordString(message, "role") === "assistant") {
+          turnError =
+            ompRecordString(message, "stopReason") === "error"
+              ? ompTurnErrorDetail(ompRecordString(message, "errorMessage"))
+              : undefined;
         }
-      });
+      }
       const data = yield* connection.request({ type: "get_last_assistant_text" });
       const text =
         typeof data === "object" &&

@@ -103,9 +103,8 @@ push with `git push --force-with-lease origin omp-native`.
 `vp run omp:gates` (`scripts/omp-gates.sh`) needs no live omp. Exit 0 means green. It checks:
 
 - `packages/contracts/src/environment.ts` is unchanged from the base tag;
-- `vp fmt --check` and `vp lint` on every file the fork adds or changes (committed or not);
+- `vp run check` for workspace formatting, lint and types (plain `vp lint` lacks the Effect plugin);
 - `knip:check`;
-- the repo-wide typecheck (cached), which covers provider-omp, the server and the clients;
 - provider-omp unit tests;
 - the 13 omp replay fixtures (`OmpReplayFixtures.integration.test.ts`).
 
