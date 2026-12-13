@@ -73,7 +73,7 @@ import {
   type ProviderInstanceId,
   type OrchestrationV2ProviderTurnTokenUsage,
 } from "@t3tools/contracts";
-import { OmpSettings } from "../settings.ts";
+import type { OmpSettings } from "../settings.ts";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -83,7 +83,6 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Fiber from "effect/Fiber";
 import * as Queue from "effect/Queue";
-import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
@@ -145,7 +144,6 @@ import { ompTodoStepsFromToolEnd, sameOmpTodoSteps } from "./plans.ts";
 
 export const OMP_PROVIDER = ProviderDriverKind.make("omp");
 const OMP_DRIVER_KIND = OMP_PROVIDER;
-const DEFAULT_OMP_SETTINGS = Schema.decodeSync(OmpSettings)({});
 
 // Inherit Omp's configured defaultProvider/defaultModel without calling set_model.
 const OMP_INHERIT_MODEL_SLUG = "default";
@@ -5396,9 +5394,6 @@ export type OmpAdapterV2DriverEnv =
   | ProviderHost.ProviderHost;
 
 export const OmpAdapterV2Driver: ProviderAdapterDriver<OmpSettings, OmpAdapterV2DriverEnv> = {
-  driverKind: OMP_DRIVER_KIND,
-  configSchema: OmpSettings,
-  defaultConfig: (): OmpSettings => DEFAULT_OMP_SETTINGS,
   create: Effect.fn("OmpAdapterV2Driver.create")(
     function* (input: ProviderAdapterDriverCreateInput<OmpSettings>) {
       const hostEnvironment = yield* HostProcess.Environment;

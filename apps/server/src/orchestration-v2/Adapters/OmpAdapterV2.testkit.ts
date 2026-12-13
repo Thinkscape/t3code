@@ -23,7 +23,7 @@ import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import { ProviderAdapterDriverCreateError } from "@t3tools/provider-core/server/adapterDriver";
 import * as ProviderAdapterRegistry from "../ProviderAdapterRegistry.ts";
 import type { OrchestratorV2ProviderReplayHarness } from "../testkit/ProviderReplayHarness.ts";
-import { OMP_PROVIDER, OmpAdapterV2Driver } from "@t3tools/provider-omp/server";
+import { OMP_PROVIDER, OmpAdapterV2Driver, OmpDriver } from "@t3tools/provider-omp/server";
 
 export const OMP_RPC_REPLAY_PROTOCOL = "omp.rpc-ui-jsonl";
 export const OMP_REPLAY_ANY = "<any>";
@@ -389,7 +389,7 @@ export function layer<E, R>(input: {
       displayName: undefined,
       enabled: true,
       config: {
-        ...OmpAdapterV2Driver.defaultConfig(),
+        ...OmpDriver.defaultConfig(),
         binaryPath: input.binaryPath,
         launchArgs: input.launchArgs,
       },
