@@ -83,35 +83,31 @@ it("retains custom compaction instructions and the native advertised mode hints"
   expect(parseOmpCompactCommand("/compact retain goals")).toEqual({
     customInstructions: "retain goals",
   });
-  const commands = [{ name: "compact", input: { hint: "soft|remote|snapcompact" } }];
-  expect(withOmpBuiltinSlashCommands(commands)).toEqual(commands);
+  const [compact] = withOmpBuiltinSlashCommands([
+    { name: "compact", input: { hint: "soft|remote|snapcompact" } },
+  ]);
+  expect(compact).toEqual({ name: "compact", input: { hint: "soft|remote|snapcompact" } });
 });
 
-it("opens a screen only for its exact command on an omp that supports it", () => {
-  const screens = new Set(["settings", "model-roles", "advisor", "agents"] as const);
-  expect(parseOmpScreenCommand("  /settings\n", screens)).toBe("settings");
-  expect(parseOmpScreenCommand("/roles", screens)).toBe("model-roles");
-  expect(parseOmpScreenCommand("/advisor  configure", screens)).toBe("advisor");
-  expect(parseOmpScreenCommand("/agents", screens)).toBe("agents");
+it("opens a screen only for its exact command", () => {
+  expect(parseOmpScreenCommand("  /settings\n")).toBe("settings");
+  expect(parseOmpScreenCommand("/roles")).toBe("model-roles");
+  expect(parseOmpScreenCommand("/advisor  configure")).toBe("advisor");
+  expect(parseOmpScreenCommand("/agents")).toBe("agents");
   for (const text of ["/settings foo", "/advisor", "/advisor configure now", "/settingsx"]) {
-    expect(parseOmpScreenCommand(text, screens)).toBeNull();
+    expect(parseOmpScreenCommand(text)).toBeNull();
   }
-  expect(parseOmpScreenCommand("/settings", new Set(["agents"] as const))).toBeNull();
-  expect(parseOmpScreenCommand("/settings", new Set())).toBeNull();
 });
 
-it("advertises the screen commands the connected omp supports, keeping omp's own", () => {
+it("advertises the screen commands, keeping omp's own", () => {
   const commands = [
     { name: "compact" },
     { name: "agents", description: "omp's agents" },
     { name: "advisor", input: { hint: "[on|off|status|dump [raw]|configure]" } },
   ];
-  expect(
-    withOmpBuiltinSlashCommands(commands, new Set(["settings", "model-roles", "agents"] as const)),
-  ).toEqual([
+  expect(withOmpBuiltinSlashCommands(commands)).toEqual([
     ...commands,
     { name: "settings", description: "Open settings menu" },
     { name: "roles", description: "Manage model roles" },
   ]);
-  expect(withOmpBuiltinSlashCommands(commands, new Set())).toEqual(commands);
 });

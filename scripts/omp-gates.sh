@@ -17,6 +17,8 @@ base=$(git describe --tags --abbrev=0 --match 'v*-nightly.*' HEAD) || {
 step "client protocol unchanged"
 # Official desktop/iOS clients cannot be modified; the fork must never touch the wire version.
 git diff --exit-code "$base" -- packages/contracts/src/environment.ts
+step "screens extension generated file current"
+node packages/provider-omp/scripts/generate-screens-extension.ts --check
 # Upstream's check runs format, lint and type checking with the Effect build of Oxlint.
 step "workspace check"
 vp run check

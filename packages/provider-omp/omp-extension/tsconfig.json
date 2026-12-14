@@ -1,0 +1,14 @@
+{
+  // The omp screens extension runs inside omp, which resolves its `@oh-my-pi/*` imports and provides Bun; T3 has
+  // neither, so T3's checks lint these files without type checking them. `screens:typecheck` checks them against omp.
+  "compilerOptions": {
+    "target": "ESNext",
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "noEmit": true,
+    "noCheck": true,
+    "allowImportingTsExtensions": true,
+    "skipLibCheck": true
+  },
+  "include": ["screens"]
+}

@@ -25,7 +25,10 @@
     }
   },
   "scripts": {
-    "test": "vp test run --config ../../vite.config.ts --dir ."
+    "test": "vp test run --config ../../vite.config.ts --dir .",
+    "omp:live": "node scripts/omp-live-screens.ts",
+    "screens:generate": "node scripts/generate-screens-extension.ts",
+    "screens:typecheck": "node scripts/typecheck-screens-extension.ts"
   },
   "dependencies": {
     "@t3tools/contracts": "workspace:*",

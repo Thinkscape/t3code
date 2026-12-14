@@ -1,7 +1,7 @@
 import { type ServerProviderSkill, type ServerProviderSlashCommand } from "@t3tools/contracts";
 import * as Predicate from "effect/Predicate";
 
-import { OMP_SCREEN_COMMANDS, type OmpScreen } from "./screenTools.ts";
+import { OMP_SCREEN_COMMANDS, OMP_SCREENS, type OmpScreen } from "./screenTools.ts";
 
 // Native mode arguments must reach the command dispatcher rather than become summary instructions.
 const OMP_COMPACT_SLASH_COMMAND: ServerProviderSlashCommand = {
@@ -26,47 +26,30 @@ export function parseOmpCompactCommand(text: string): OmpCompactCommand | null {
   return customInstructions.length === 0 ? {} : { customInstructions };
 }
 
-// omp's RPC mode does not list its terminal-only screen commands; T3 opens them as cards.
-// Descriptions are omp's own (`/roles` is T3's name for omp's model-roles screen).
-const OMP_SCREEN_SLASH_COMMANDS: ReadonlyArray<{
-  readonly screen: OmpScreen;
-  readonly command: ServerProviderSlashCommand;
-}> = [
-  { screen: "settings", command: { name: "settings", description: "Open settings menu" } },
-  { screen: "model-roles", command: { name: "roles", description: "Manage model roles" } },
-  {
-    screen: "agents",
-    command: {
-      name: "agents",
-      description: "Open the agents hub (per-agent model, prewalk, and advisor)",
-    },
-  },
+// Listed unconditionally: discovery runs omp without the screens extension, and a session that
+// cannot serve one shows a failed card. omp's RPC mode does not list these terminal screens.
+// Descriptions are omp's own; `/roles` is T3's name for the model-roles screen.
+const OMP_SCREEN_SLASH_COMMANDS: ReadonlyArray<ServerProviderSlashCommand> = [
+  { name: "settings", description: "Open settings menu" },
+  { name: "roles", description: "Manage model roles" },
+  { name: "agents", description: "Open the agents hub (per-agent model, prewalk, and advisor)" },
 ];
 
 /**
- * The screen whose card `text` opens: exactly one of `OMP_SCREEN_COMMANDS`, with no arguments,
- * for a screen the connected omp supports. Anything else reaches omp unchanged.
+ * The screen whose card `text` opens: exactly one of `OMP_SCREEN_COMMANDS`, with no arguments.
+ * T3 answers it whether or not the session's omp serves the screen (a failed card says why), since
+ * the slash menu always offers it; anything else reaches omp unchanged.
  */
-export function parseOmpScreenCommand(
-  text: string,
-  screens: ReadonlySet<OmpScreen>,
-): OmpScreen | null {
-  if (screens.size === 0) return null;
+export function parseOmpScreenCommand(text: string): OmpScreen | null {
   const normalized = text.trim().split(/\s+/).join(" ");
-  for (const screen of screens) {
-    if (OMP_SCREEN_COMMANDS[screen] === normalized) return screen;
-  }
-  return null;
+  return OMP_SCREENS.find((screen) => OMP_SCREEN_COMMANDS[screen] === normalized) ?? null;
 }
 
 export function withOmpBuiltinSlashCommands(
   commands: ReadonlyArray<ServerProviderSlashCommand>,
-  screens: ReadonlySet<OmpScreen> = new Set(),
 ): ReadonlyArray<ServerProviderSlashCommand> {
   const names = new Set(commands.map((command) => command.name));
-  const screenCommands = OMP_SCREEN_SLASH_COMMANDS.flatMap(({ screen, command }) =>
-    screens.has(screen) && !names.has(command.name) ? [command] : [],
-  );
+  const screenCommands = OMP_SCREEN_SLASH_COMMANDS.filter((command) => !names.has(command.name));
   const withScreens = screenCommands.length === 0 ? commands : [...commands, ...screenCommands];
   return names.has("compact") ? withScreens : [OMP_COMPACT_SLASH_COMMAND, ...withScreens];
 }

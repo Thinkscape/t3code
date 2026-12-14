@@ -48,8 +48,11 @@ omp now uses upstream's instance-scoped `thread_model_selection.updated` event (
 Fork-owned (upstream never touches them):
 
 - `packages/provider-omp/**`: the provider (driver, adapter, RPC client, status, usage, text
-  generation, injected T3 extension, the omp screen cards in `screens.ts`, `screenTools.ts` and
-  `screensApp/`) and its unit tests and NDJSON fixtures.
+  generation, the two injected omp extensions, the omp screen cards in `screens.ts`,
+  `screenTools.ts` and `screensApp/`) and its unit tests and NDJSON fixtures. The screens
+  extension's sources live in `omp-extension/screens/`, outside `src` so T3's type check skips
+  them; `scripts/generate-screens-extension.ts` embeds them in
+  `src/server/ompScreensExtension.generated.ts`, which is committed.
 - `apps/server/src/orchestration-v2/Adapters/OmpAdapterV2.testkit.ts`: replay harness.
 - `apps/server/src/orchestration-v2/testkit/OmpReplayFixtures.integration.test.ts` and
   `apps/server/src/orchestration-v2/testkit/fixtures/omp/**`: the omp replay fixtures. They have
@@ -57,7 +60,7 @@ Fork-owned (upstream never touches them):
   and `ProviderReplayFixtures.ts` stay untouched. `simple`, `provider_thread_resume` and
   `turn_interrupt_mid_tool` reuse upstream's inputs.
 - `apps/server/scripts/record-omp-rpc-replay-fixture.ts`: fixture recorder.
-- `docs/user/providers-omp.md`, `scripts/omp-gates.sh`, `FORK.md`.
+- `docs/user/providers-omp.md`, `scripts/omp-gates.sh`, `scripts/omp-live.sh`, `FORK.md`.
 
 Upstream-owned files the fork edits, and why:
 
@@ -71,7 +74,8 @@ Upstream-owned files the fork edits, and why:
 | `apps/server/package.json`                                                 | 4, 5   | `@t3tools/provider-omp` dependency; `record:omp-replay` script, which is also the recorder's knip entry point. |
 | `packages/client-runtime/package.json`, `src/providerClients.ts`           | 4      | Registers `ompClient` so clients built from this tree show omp settings and icons.                             |
 | `packages/contracts/src/settings.ts`                                       | 4      | Adds `omp` to `DEFAULT_DISABLED_PROVIDER_DRIVERS`, matching the driver's decoding default.                     |
-| `package.json`                                                             | 7      | The `omp:gates` script.                                                                                        |
+| `package.json`                                                             | 7      | The `omp:gates` and `omp:live` scripts.                                                                        |
+| `knip.jsonc`                                                               | 3      | A `packages/provider-omp` workspace that ignores `omp-extension/**`: omp, not T3, resolves those imports.      |
 | `pnpm-lock.yaml`                                                           | 3, 4   | Importer entries for the new workspace package and its dependents. Always regenerated, never merged by hand.   |
 
 ## Catching up with upstream
@@ -106,10 +110,19 @@ push with `git push --force-with-lease origin omp-native`.
 - `packages/contracts/src/environment.ts` is unchanged from the base tag;
 - `vp run check` for workspace formatting, lint and types (plain `vp lint` lacks the Effect plugin);
 - `knip:check`;
+- `src/server/ompScreensExtension.generated.ts` matches `omp-extension/screens/`
+  (`generate-screens-extension.ts --check`; after editing the extension, run the generator without
+  `--check` and commit both);
 - provider-omp unit tests;
 - the 14 omp replay fixtures (`OmpReplayFixtures.integration.test.ts`).
 
 The pre-commit hook runs `vp staged` (fmt, lint, knip) on each commit.
+
+`T3_OMP_BIN=<omp> vp run omp:live` (`scripts/omp-live.sh`) is the one check that needs a real omp:
+it launches that binary with the materialized screens extension, a scratch `PI_CODING_AGENT_DIR`
+and a scratch project, and runs every screen command over the socket. It fails, rather than
+skips, without `T3_OMP_BIN`. Run it against every new omp before the lab's pin moves; the screens
+extension reaches into omp internals that no release promises to keep.
 
 ## Recording fixtures
 
@@ -129,10 +142,10 @@ and does not need omp. `--scenario status_discovery` records
 `packages/provider-omp/test/fixtures/status-discovery.ndjson`. After recording, update the
 fixture's `output.ts` assertions if needed and run `omp:gates`.
 
-A fixture with `appCalls` (`omp_settings_screen`) then calls its card's MCP App tools through
-T3's `McpAppRequests` while the session is open, as a client would; `fixtures/omp/replay.ts` runs
-those, the rest go through upstream's `runReplayFixture`. `omp_settings_screen` needs an omp
-whose `ready` frame lists `hostScreens` and calls no model.
+`omp_settings_screen` covers the screens extension's `t3-code:screens` report, the intercepted
+`/settings` and the card it opens; it calls no model. The card's own calls go over the screens
+socket, which transcripts do not carry: `screensSocket.test.ts`, the adapter tests and `omp:live`
+cover them.
 
 ## How omp reaches T3
 
@@ -140,43 +153,74 @@ The provider runs `omp --mode rpc-ui` per thread (`lifecycle.ts`, `rpc.ts`: JSON
 `negotiate_protocol` v2 with `rpc_chunk` reassembly; v1 caps a frame at 1 MiB and omp's model
 catalog is larger). omp's RPC contract is `docs/rpc.md` in the omp repository at the release tag
 the hosts run (`omp --version`); `packages/coding-agent/src/modes/rpc/rpc-types.ts` is the frame
-list. What maps where, so a broken feature points at one place:
+list.
 
-| omp frame / mechanism                                                                                                                                                                            | T3 result                                                                                                                                     | Code                                                          |
-| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
-| `message_*`, `agent_*`, `prompt_result`, `session_settled`                                                                                                                                       | assistant text, reasoning, run start/end                                                                                                      | `adapter.ts`                                                  |
-| `resume` (no `prompt_result`; `agent_end` with `yielded` or `session_settled` ends it)                                                                                                           | T3's Resume after a stop, without a new message                                                                                               | `adapter.ts` (`resumeTurn`)                                   |
-| `set_fast_mode`; `/ultrafast on` as a prompt, read back with `get_state` (no RPC command); per-model support ported from omp's `packages/ai/src/types.ts`                                        | the picker's speed switch (Standard/Fast/Ultrafast) on models omp serves a faster tier for                                                    | `serviceTiers.ts`, `adapter.ts` (`applySelection`)            |
-| `tool_execution_start/update/end`                                                                                                                                                                | tool rows (`command_execution`, `file_change`, `dynamic_tool`); a direct `write` to `xd://<t3 tool>` becomes that tool's row                  | `adapter.ts` (`ompDeviceToolCall`)                            |
-| T3 tools called inside `eval` or a subagent (no RPC frames of their own)                                                                                                                         | reported by the injected extension through `setWidget("t3-code:tool-result")`, projected as rows                                              | `mcpExtensionSource.ts`, `adapter.ts` (`ompReportedToolCall`) |
-| `extension_ui_request` `confirm` / `select` from `--approval-mode`                                                                                                                               | approval cards                                                                                                                                | `approvals.ts`, `adapter.ts`                                  |
-| `extension_ui_request` `form` (omp 19's `ask`: one HTML `<form>`)                                                                                                                                | one T3 question card; answers validated, returned as `data`; anything unmappable is cancelled at once (an unanswered form blocks omp forever) | `form.ts`, `questions.ts`                                     |
-| `extension_ui_request` `select`/`input`/`editor` (older omp `ask`, extension dialogs)                                                                                                            | question cards                                                                                                                                | `questions.ts`                                                |
-| Plan mode: omp runs with `--plan-yolo`; the injected extension holds the plan submission (`propose <slug>` in bash, the `propose` tool, or older omp's `xd://propose` write) and asks for review | plan card plus Approve/Refine; approval changes Mode from Plan to Default via `thread_model_selection.updated`                                | `mcpExtensionSource.ts`, `plans.ts`, `adapter.ts`             |
-| `subagent_*` events, `task`                                                                                                                                                                      | subagent rows and child threads                                                                                                               | `adapter.ts`                                                  |
-| `todo` tool results                                                                                                                                                                              | todo list                                                                                                                                     | `adapter.ts`                                                  |
-| `omp usage --json`                                                                                                                                                                               | limit bars                                                                                                                                    | `usageLimits.ts`                                              |
-| `ready.hostScreens`; the host-screen commands (`get_settings_panel`, `apply_settings`, `get_model_roles`, …)                                                                                     | `/settings`, `/roles`, `/advisor configure`, `/agents` open an `omp-ui` MCP App card; its tool calls run those commands                       | `commands.ts`, `screens.ts`, `screenTools.ts`, `screensApp/`  |
+`buildOmpRpcLaunch` (`mcpInjection.ts`) adds two extensions with `--extension`, after the user's
+launch arguments, skipping one the user already names; forks and other `--no-extensions` launches
+get neither, and status discovery and text generation get no T3 extension:
+
+- the MCP bridge (`mcpExtensionSource.ts`, written to `<providerStatusCacheDir>/omp-t3-mcp-extension.ts`):
+  T3's MCP tools, approval feedback, plan review and tool reports. omp failing to load it fails
+  the session.
+- the screens extension (`omp-extension/screens/`, written to
+  `<providerStatusCacheDir>/omp-t3-screens/<content hash>/index.ts`): serves the screen cards
+  (below). Each omp process gets a private 0700 directory under the OS temp dir holding its socket
+  (`T3_OMP_SCREENS_SOCKET`) and a random token (`T3_OMP_SCREENS_TOKEN`), removed when the session
+  closes. If it fails, omp keeps working without the cards.
+
+What maps where, so a broken feature points at one place:
+
+| omp frame / mechanism                                                                                                                                                                            | T3 result                                                                                                                                     | Code                                                                                                       |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `message_*`, `agent_*`, `prompt_result`, `session_settled`                                                                                                                                       | assistant text, reasoning, run start/end                                                                                                      | `adapter.ts`                                                                                               |
+| `resume` (no `prompt_result`; `agent_end` with `yielded` or `session_settled` ends it)                                                                                                           | T3's Resume after a stop, without a new message                                                                                               | `adapter.ts` (`resumeTurn`)                                                                                |
+| `set_fast_mode`; `/ultrafast on` as a prompt, read back with `get_state` (no RPC command); per-model support ported from omp's `packages/ai/src/types.ts`                                        | the picker's speed switch (Standard/Fast/Ultrafast) on models omp serves a faster tier for                                                    | `serviceTiers.ts`, `adapter.ts` (`applySelection`)                                                         |
+| `tool_execution_start/update/end`                                                                                                                                                                | tool rows (`command_execution`, `file_change`, `dynamic_tool`); a direct `write` to `xd://<t3 tool>` becomes that tool's row                  | `adapter.ts` (`ompDeviceToolCall`)                                                                         |
+| T3 tools called inside `eval` or a subagent (no RPC frames of their own)                                                                                                                         | reported by the injected extension through `setWidget("t3-code:tool-result")`, projected as rows                                              | `mcpExtensionSource.ts`, `adapter.ts` (`ompReportedToolCall`)                                              |
+| `extension_ui_request` `confirm` / `select` from `--approval-mode`                                                                                                                               | approval cards                                                                                                                                | `approvals.ts`, `adapter.ts`                                                                               |
+| `extension_ui_request` `form` (omp 19's `ask`: one HTML `<form>`)                                                                                                                                | one T3 question card; answers validated, returned as `data`; anything unmappable is cancelled at once (an unanswered form blocks omp forever) | `form.ts`, `questions.ts`                                                                                  |
+| `extension_ui_request` `select`/`input`/`editor` (older omp `ask`, extension dialogs)                                                                                                            | question cards                                                                                                                                | `questions.ts`                                                                                             |
+| Plan mode: omp runs with `--plan-yolo`; the injected extension holds the plan submission (`propose <slug>` in bash, the `propose` tool, or older omp's `xd://propose` write) and asks for review | plan card plus Approve/Refine; approval changes Mode from Plan to Default via `thread_model_selection.updated`                                | `mcpExtensionSource.ts`, `plans.ts`, `adapter.ts`                                                          |
+| `subagent_*` events, `task`                                                                                                                                                                      | subagent rows and child threads                                                                                                               | `adapter.ts`                                                                                               |
+| `todo` tool results                                                                                                                                                                              | todo list                                                                                                                                     | `adapter.ts`                                                                                               |
+| `omp usage --json`                                                                                                                                                                               | limit bars                                                                                                                                    | `usageLimits.ts`                                                                                           |
+| the screens extension's `setWidget("t3-code:screens")` report; its socket commands (`get_settings_panel`, `apply_settings`, `get_model_roles`, …)                                                | `/settings`, `/roles`, `/advisor configure`, `/agents` open an `omp-ui` MCP App card; its tool calls run those commands                       | `commands.ts`, `screens.ts`, `screensSocket.ts`, `screenTools.ts`, `screensApp/`, `omp-extension/screens/` |
 
 ### omp's screens as MCP App cards
 
 omp's settings, model-role (`/model` in its terminal), advisor and agents screens are terminal-only
-overlays. An omp whose `ready` frame lists `hostScreens` serves their data and edits as RPC host
-commands (`docs/rpc.md`, "Host screens"); no omp release has them until that change lands in
-can1357/oh-my-pi. Against an omp without `hostScreens` nothing below happens.
+overlays with no RPC commands. The screens extension T3 injects serves their data and edits on
+stock omp:
 
+- `omp-extension/screens/` runs in omp's main session (subagents skip it). In `session_start` it
+  resolves the live session (`ctx.sessionConfig` when omp offers it, else the main session in
+  omp's `AgentRegistry`, checked against `ctx`), listens on the socket and reports
+  `setWidget("t3-code:screens", [{ protocol, screens, session }])`, or `screens: []` with a
+  `reason` when it cannot serve. It re-reports on every `session_start` and closes the socket on
+  `session_shutdown`. The socket speaks newline-delimited JSON
+  (`{ id, token, command, params }` → `{ id, success, data | error, code?, details? }`, answered
+  by id in any order); writes run one at a time, slow work (provider refresh, agent generation)
+  runs as jobs the card polls.
+- The adapter reads the latest report like the bridge's tool reports and never shows it; a report
+  of another `protocol` (`OMP_SCREENS_EXTENSION_PROTOCOL`) means no screens. `screensSocket.ts`
+  is the session's client: one lazy connection, reconnected after a drop, a timeout per request;
+  a missing socket or stopped omp answers `session-stopped`.
 - `commands.ts` intercepts `/settings`, `/roles`, `/advisor configure` and `/agents` typed exactly
-  (no arguments, no attachments) for each advertised screen, also as a steer during a run. omp
-  never sees the text and no agent run starts. `/roles` because T3's composer owns `/model`. The
-  slash menu gains `/settings`, `/roles` and `/agents`, which omp's RPC mode does not list.
+  (no arguments, no attachments), also as a steer during a run. omp never sees the text and no
+  agent run starts. `/roles` because T3's composer owns `/model`. The slash menu always gains
+  `/settings`, `/roles` and `/agents`, which omp's RPC mode does not list (discovery runs omp
+  without the extension). When the session's latest report lacks the screen (none yet after a
+  2-second wait at session start, `screens: []`, another protocol), the item is failed with a
+  one-line reason (the report's `reason`, else "omp's screens extension is not running in this
+  session") and no app card.
 - `screens.ts` emits a `dynamic_tool` item `omp-ui.<screen>` whose output carries
   `t3McpApp { server: "omp-ui", tool: <screen>, resourceUri: "ui://omp-ui/<screen>" }`, and
   snapshots the app's HTML into the thread's attachments the way `apps/server`'s
   `McpAppSnapshot.ts` does (provider packages cannot import `apps/server`). Input is
   `{ screen, contractVersion, environment }`; the card's header shows the environment name.
-- `screenTools.ts` is the session's `mcpApps` for server `omp-ui`: one tool per omp command, all
-  `_meta.ui.visibility: ["app"]` so the model never sees them. `callTool` sends the omp command
-  with the tool's arguments as its params; omp's failure `code` and `details` come back as
+- `screenTools.ts` is the session's `mcpApps` for server `omp-ui`: one tool per extension
+  command, all `_meta.ui.visibility: ["app"]` so the model never sees them. `callTool` sends the
+  command with the tool's arguments as its params; omp's failure `code` and `details` come back as
   `structuredContent`. Reads carry `readOnlyHint`; writes (`*_apply`, `advisor_save`,
   `agents_generate_start`, `agents_save`) do not, so T3 asks before each.
 - `stripForeignMcpAppReference` drops `t3McpApp` from every ordinary omp tool output: a forged
@@ -194,16 +238,28 @@ Why it is built this way:
   `readOnlyHint`. Marking writes read-only to make edits live, as in omp's terminal, would switch
   that prompt off by misdescribing the tools; one batch per Apply gives one prompt that shows the
   whole change. omp checks the whole batch against a revision before writing anything.
-- **Model roles persist only.** T3 owns the thread's model selection, so omp's host commands
+- **Model roles persist only.** T3 owns the thread's model selection, so the screen commands
   never switch the live session's model or thinking level; assigning `default` or changing
   `defaultThinkingLevel` only saves the setting.
-- **Host commands in omp, not in the injected extension.** The extension could import omp's
-  settings internals, but it would break silently on an omp rename, and the gates replay without
-  omp. `omp config list --json` has no tab, group or label metadata and prints credentials.
+- **An injected extension, not omp RPC commands.** RPC commands for these screens would need an
+  omp fork kept in step with every release; the extension works on stock omp, which already hands
+  extensions the live session through its agent registry and exports the settings, model and agent
+  modules the screens need (logic omp does not export is ported into the extension). The price is
+  reaching into internals no release promises to keep, so `omp:live` runs every command against a
+  real omp before the pin moves. When omp gains `ctx.sessionConfig` (the small extension API this
+  design proposes upstream), the extension uses it instead of the registry. `omp config list
+  --json` has no tab, group or label metadata and prints credentials.
+- **A private socket, not RPC frames.** An extension cannot add RPC commands, and widgets only
+  carry data from omp to T3. The socket's directory is 0700 and every request carries the
+  per-process token.
 
 MCP Apps limits that shape the app: HTML up to 5 MB; full screen only after a click inside the
 frame (iOS reloads the document on the switch, so the app warns when a draft is unsaved); the
 calls need the thread's omp session running.
+
+Agent generation (`/agents`' Generate) runs omp's generator with a private `AgentRegistry` and
+`agentId: "agent-generator"`: stock omp's generator otherwise registers as `Main` and, on dispose,
+unregisters the live main session.
 
 ## When a new omp breaks something
 
@@ -213,7 +269,8 @@ plan that approved itself). To find and fix such a break:
 
 1. Read the omp repository's `CHANGELOG.md` and `docs/rpc.md` between the old and new tag, and
    `git log <old>..<new> -- packages/coding-agent/src/modes/rpc`.
-2. Replay every scenario live against the new binary, one per run
+2. Run `T3_OMP_BIN=<omp> vp run omp:live` for the screens extension, then replay every scenario
+   live against the new binary, one per run
    (`T3_OMP_BIN=<omp> node scripts/record-omp-rpc-replay-fixture.ts --scenario <name>` with a
    scratch output, or `--verify` to compare). A scenario that changes shape points at the row in
    the table above.

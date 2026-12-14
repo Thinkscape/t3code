@@ -1,8 +1,9 @@
-// oxlint-disable effecttsgo/node-builtin-import -- Fixtures are read synchronously at module load.
+// oxlint-disable effecttsgo/node-builtin-import -- Fixtures are read synchronously at module load; a fake screens extension listens on a real unix socket.
 import { assert, describe, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeFS from "node:fs";
+import * as NodeNet from "node:net";
 import * as NodePath from "node:path";
 import {
   NodeId,
@@ -56,6 +57,8 @@ import {
   OMP_PLAN_REVIEW_PROMPT,
   OMP_T3_TOOL_RESULT_WIDGET,
 } from "./mcpExtensionSource.ts";
+import { OMP_SCREENS_WIDGET } from "./screens.ts";
+import { T3_OMP_SCREENS_SOCKET_ENV, T3_OMP_SCREENS_TOKEN_ENV } from "./screensExtension.ts";
 
 const layerTest = Layer.mergeAll(
   IdAllocator.layer,
@@ -82,6 +85,25 @@ const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
 const modelSelection = (model: string): ModelSelection => ({
   instanceId: OMP_INSTANCE_ID,
   model,
+});
+
+/** The screens extension's availability report, as omp writes it during `session_start`. */
+const screensReport = (
+  screens: ReadonlyArray<string>,
+  protocol = 1,
+  reason?: string,
+): OmpRpcRecord => ({
+  type: "extension_ui_request",
+  id: "screens-report",
+  method: "setWidget",
+  widgetKey: OMP_SCREENS_WIDGET,
+  widgetLines: [
+    JSON.stringify(
+      reason === undefined
+        ? { protocol, screens, session: "registry" }
+        : { protocol, screens, reason },
+    ),
+  ],
 });
 
 /**
@@ -441,8 +463,8 @@ describe("OmpAdapterV2", () => {
     Effect.gen(function* () {
       const fake = yield* makeFakeOmp;
       const { runtime, takeEvent } = yield* openRuntime(fake);
-      // omp writes `ready` before reading stdin, so it precedes every response.
-      yield* fake.emit({ type: "ready", protocolVersion: 1, hostScreens: ["settings", "later"] });
+      // omp runs `session_start` before it answers any command, so the report precedes them.
+      yield* fake.emit(screensReport(["settings", "later"]));
       const providerThread = yield* runtime.ensureThread({
         threadId: THREAD_ID,
         modelSelection: modelSelection("default"),
@@ -486,7 +508,7 @@ describe("OmpAdapterV2", () => {
     Effect.gen(function* () {
       const fake = yield* makeFakeOmp;
       const { runtime, takeEvent } = yield* openRuntime(fake);
-      yield* fake.emit({ type: "ready", protocolVersion: 1, hostScreens: ["agents"] });
+      yield* fake.emit(screensReport(["agents"]));
       const providerThread = yield* runtime.ensureThread({
         threadId: THREAD_ID,
         modelSelection: modelSelection("default"),
@@ -543,20 +565,111 @@ describe("OmpAdapterV2", () => {
       assert.equal(prompt["streamingBehavior"], "steer");
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
-  it.effect("sends screen commands with arguments, or to an omp without screens, to omp", () =>
+  it.effect("answers a screen command omp cannot serve with a failed card, never a prompt", () =>
     Effect.gen(function* () {
-      for (const [hostScreens, text] of [
-        [["settings"], "/settings foo"],
-        [undefined, "/settings"],
-        [["agents"], "/roles"],
+      const notRunning = "omp's screens extension is not running in this session";
+      for (const [reports, text, reason] of [
+        [
+          [screensReport(["agents"])],
+          "/roles",
+          "omp's screens extension does not offer this screen",
+        ],
+        // An extension speaking another protocol offers nothing.
+        [[screensReport(["settings"], 2)], "/settings", notRunning],
+        // A later report (the next `session_start`, here failing) replaces an earlier one.
+        [
+          [screensReport(["settings"]), screensReport([], 1, "no host session")],
+          "/settings",
+          "no host session",
+        ],
+        // No report: the command waits briefly for one, then fails.
+        [[], "/agents", notRunning],
       ] as const) {
         const fake = yield* makeFakeOmp;
         const { runtime, takeEvent } = yield* openRuntime(fake);
-        yield* fake.emit({
-          type: "ready",
-          protocolVersion: 1,
-          ...(hostScreens === undefined ? {} : { hostScreens }),
+        for (const report of reports) yield* fake.emit(report);
+        const providerThread = yield* runtime.ensureThread({
+          threadId: THREAD_ID,
+          modelSelection: modelSelection("default"),
+          runtimePolicy,
         });
+        // Moves the test clock past the wait for a report that never comes.
+        const clock = yield* Effect.forever(
+          TestClock.adjust("100 millis").pipe(Effect.andThen(Effect.yieldNow)),
+        ).pipe(Effect.forkScoped);
+        yield* startTurn(runtime, providerThread, "default", [], text);
+        const updated = yield* takeEvent(
+          (event) => event.type === "turn_item.updated" && event.turnItem.type === "dynamic_tool",
+        );
+        yield* Fiber.interrupt(clock);
+        assert.isTrue(updated.type === "turn_item.updated");
+        if (updated.type !== "turn_item.updated" || updated.turnItem.type !== "dynamic_tool")
+          return;
+        assert.equal(updated.turnItem.status, "failed");
+        assert.equal(updated.turnItem.output, reason);
+        assert.isUndefined(mcpAppFromToolItem(updated.turnItem));
+        const terminal = yield* takeEvent((event) => event.type === "turn.terminal");
+        assert.isTrue(terminal.type === "turn.terminal" && terminal.status === "completed");
+        // The next prompt omp receives is the next message: the command never reached it.
+        yield* startTurn(runtime, providerThread, "default", [], "Hello omp", undefined, 2);
+        const prompt = yield* fake.takeRequest("prompt");
+        assert.equal(prompt["message"], "Hello omp");
+      }
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+  it.effect("answers a steered screen command omp cannot serve with a failed card", () =>
+    Effect.gen(function* () {
+      const fake = yield* makeFakeOmp;
+      const { runtime, takeEvent } = yield* openRuntime(fake);
+      yield* fake.emit(screensReport([], 1, "no host session"));
+      const providerThread = yield* runtime.ensureThread({
+        threadId: THREAD_ID,
+        modelSelection: modelSelection("default"),
+        runtimePolicy,
+      });
+      yield* startTurn(runtime, providerThread);
+      const started = yield* takeEvent((event) => event.type === "provider_turn.updated");
+      if (started.type !== "provider_turn.updated") return;
+      yield* fake.takeRequest("prompt");
+      yield* fake.emit({ type: "agent_start" });
+      const steer = (text: string, ordinal: number) =>
+        runtime.steerTurn({
+          threadId: THREAD_ID,
+          runId: RunId.make(`run:${THREAD_ID}:1`),
+          providerThread,
+          providerTurnId: started.providerTurn.id,
+          message: {
+            messageId: `message:${THREAD_ID}:steer:${ordinal}` as never,
+            text,
+            attachments: [],
+            createdBy: "user",
+            creationSource: "web",
+          },
+        });
+      yield* steer("/settings", 1);
+      const updated = yield* takeEvent(
+        (event) => event.type === "turn_item.updated" && event.turnItem.type === "dynamic_tool",
+      );
+      assert.isTrue(
+        updated.type === "turn_item.updated" &&
+          updated.turnItem.type === "dynamic_tool" &&
+          updated.turnItem.toolName === "omp-ui.settings" &&
+          updated.turnItem.status === "failed" &&
+          updated.turnItem.output === "no host session" &&
+          updated.turnItem.providerTurnId === started.providerTurn.id,
+      );
+      // The next steer omp receives is the next ordinary one.
+      yield* steer("keep going", 2);
+      const prompt = yield* fake.takeRequest("prompt");
+      assert.equal(prompt["message"], "keep going");
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+  it.effect("sends screen commands with arguments to omp", () =>
+    Effect.gen(function* () {
+      for (const text of ["/settings foo", "/advisor", "/agents now"]) {
+        const fake = yield* makeFakeOmp;
+        const { runtime, takeEvent } = yield* openRuntime(fake);
+        yield* fake.emit(screensReport(["settings", "advisor", "agents"]));
         const providerThread = yield* runtime.ensureThread({
           threadId: THREAD_ID,
           modelSelection: modelSelection("default"),
@@ -575,58 +688,93 @@ describe("OmpAdapterV2", () => {
       }
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
-  it.effect("runs omp-ui app tools as omp host commands and reports their failures", () =>
+  it.effect("runs omp-ui app tools on the screens socket omp was given, removed at close", () =>
     Effect.gen(function* () {
       const panel = { revision: "r1", tabs: [], entries: [] };
-      const fake = yield* makeFakeOmpWith(["apply_settings"], (record) =>
-        record["type"] === "get_settings_panel" ? panel : undefined,
-      );
-      const { runtime } = yield* openRuntime(fake);
-      yield* fake.emit({ type: "ready", protocolVersion: 1, hostScreens: ["settings"] });
-      const providerThread = yield* runtime.ensureThread({
-        threadId: THREAD_ID,
-        modelSelection: modelSelection("default"),
-        runtimePolicy,
-      });
-      const mcpApps = runtime.mcpApps;
-      assert.isDefined(mcpApps);
-      if (mcpApps === undefined) return;
+      const fake = yield* makeFakeOmp;
+      const received: Array<Record<string, unknown>> = [];
+      const socketDir = yield* Effect.gen(function* () {
+        const { runtime } = yield* openRuntime(fake);
+        const socketPath = fake.lastEnv()[T3_OMP_SCREENS_SOCKET_ENV];
+        const token = fake.lastEnv()[T3_OMP_SCREENS_TOKEN_ENV];
+        assert.match(String(token), /^[0-9a-f]{64}$/u);
+        if (typeof socketPath !== "string") return assert.fail("omp got no screens socket");
+        const dir = NodePath.dirname(socketPath);
+        // Only this user may reach the socket.
+        assert.equal(NodeFS.statSync(dir).mode & 0o777, 0o700);
+        // The fake screens extension: omp's side of the socket.
+        const server = NodeNet.createServer((socket) => {
+          let buffer = "";
+          socket.setEncoding("utf8");
+          socket.on("data", (chunk: string) => {
+            buffer += chunk;
+            const lines = buffer.split("\n");
+            buffer = lines.pop() ?? "";
+            for (const line of lines) {
+              const request = JSON.parse(line) as Record<string, unknown>;
+              received.push(request);
+              const answer =
+                request["token"] !== token
+                  ? { success: false, error: "Unauthorized", code: "unauthorized" }
+                  : request["command"] === "get_settings_panel"
+                    ? { success: true, data: panel }
+                    : {
+                        success: false,
+                        error: "Settings changed elsewhere",
+                        code: "stale_revision",
+                      };
+              socket.write(`${JSON.stringify({ id: request["id"], ...answer })}\n`);
+            }
+          });
+        });
+        yield* Effect.acquireRelease(
+          Effect.promise(() => {
+            const listening = Promise.withResolvers<void>();
+            server.listen(socketPath, listening.resolve);
+            return listening.promise;
+          }),
+          () => Effect.sync(() => server.close()),
+        );
+        yield* fake.emit(screensReport(["settings"]));
+        const providerThread = yield* runtime.ensureThread({
+          threadId: THREAD_ID,
+          modelSelection: modelSelection("default"),
+          runtimePolicy,
+        });
+        const mcpApps = runtime.mcpApps;
+        assert.isDefined(mcpApps);
+        if (mcpApps === undefined) return dir;
 
-      const read = yield* mcpApps.callTool({
-        providerThread,
-        server: "omp-ui",
-        tool: "settings_get",
-        arguments: { draft: { "display.theme": "dark" } },
-      });
-      const panelRequest = yield* fake.takeRequest("get_settings_panel");
-      assert.deepEqual(panelRequest["draft"], { "display.theme": "dark" });
-      assert.deepEqual(read.structuredContent, panel);
-      assert.notEqual(read.isError, true);
+        const read = yield* mcpApps.callTool({
+          providerThread,
+          server: "omp-ui",
+          tool: "settings_get",
+          arguments: { draft: { "display.theme": "dark" } },
+        });
+        assert.deepEqual(read.structuredContent, panel);
+        assert.notEqual(read.isError, true);
 
-      const apply = yield* mcpApps
-        .callTool({
+        const failed = yield* mcpApps.callTool({
           providerThread,
           server: "omp-ui",
           tool: "settings_apply",
           arguments: { revision: "r0", set: { "display.theme": "dark" } },
-        })
-        .pipe(Effect.forkScoped);
-      const applyRequest = yield* fake.takeRequest("apply_settings");
-      assert.equal(applyRequest["revision"], "r0");
-      yield* fake.emit({
-        type: "response",
-        id: applyRequest["id"],
-        command: "apply_settings",
-        success: false,
-        error: "Settings changed elsewhere",
-        code: "stale_revision",
-      });
-      const failed = yield* Fiber.join(apply);
-      assert.isTrue(failed.isError);
-      assert.deepEqual(failed.structuredContent, {
-        code: "stale_revision",
-        message: "Settings changed elsewhere",
-      });
+        });
+        assert.isTrue(failed.isError);
+        assert.deepEqual(failed.structuredContent, {
+          code: "stale_revision",
+          message: "Settings changed elsewhere",
+        });
+        assert.deepEqual(
+          received.map((request) => [request["command"], request["params"]]),
+          [
+            ["get_settings_panel", { draft: { "display.theme": "dark" } }],
+            ["apply_settings", { revision: "r0", set: { "display.theme": "dark" } }],
+          ],
+        );
+        return dir;
+      }).pipe(Effect.scoped);
+      assert.isFalse(NodeFS.existsSync(socketDir));
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
   it.effect("ends the run at the agent's yield while its background work keeps running", () =>

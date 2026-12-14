@@ -1,7 +1,8 @@
 /**
  * The `omp-ui` MCP App server: the tools and document behind the cards that `/settings`, `/roles`,
- * `/advisor configure` and `/agents` open. Each tool maps one-to-one onto an omp RPC host command;
- * omp validates the arguments and owns every rule, so this module only routes and shapes results.
+ * `/advisor configure` and `/agents` open. Each tool maps one-to-one onto a command of the screens
+ * extension T3 injects into omp; omp validates the arguments and owns every rule, so this module
+ * only routes and shapes results.
  */
 import { ProviderDriverKind } from "@t3tools/contracts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
@@ -28,7 +29,7 @@ export interface OmpScreenRpcFailure {
 }
 
 export interface OmpScreenRpc {
-  /** Sends one omp RPC command on this session and returns its success `data`. */
+  /** Sends one screens-extension command on this session and returns its success `data`. */
   readonly request: (
     command: string,
     params: Record<string, unknown>,
@@ -38,7 +39,12 @@ export interface OmpScreenRpc {
 // Defined here rather than imported from adapter.ts, which imports this module.
 const OMP_DRIVER = ProviderDriverKind.make("omp");
 
-const SCREENS: ReadonlyArray<OmpScreen> = ["settings", "model-roles", "advisor", "agents"];
+export const OMP_SCREENS: ReadonlyArray<OmpScreen> = [
+  "settings",
+  "model-roles",
+  "advisor",
+  "agents",
+];
 
 const objectSchema = (
   properties: Record<string, unknown>,
@@ -59,7 +65,7 @@ interface ScreenToolSpec {
   readonly name: string;
   /** Screens whose card calls the tool; listed while omp supports any, pointing at the first supported. */
   readonly screens: ReadonlyArray<OmpScreen>;
-  /** The omp RPC command; absent for a screen-open tool, which only names the card. */
+  /** The screens-extension command; absent for a screen-open tool, which only names the card. */
   readonly command?: string;
   readonly title: string;
   readonly readOnly: boolean;
@@ -283,7 +289,7 @@ export function makeOmpScreenMcpApps(input: {
     });
   }
   const resourceUris = new Set(
-    SCREENS.filter((screen) => input.screens.has(screen)).map(
+    OMP_SCREENS.filter((screen) => input.screens.has(screen)).map(
       (screen) => `ui://${OMP_UI_SERVER}/${screen}`,
     ),
   );

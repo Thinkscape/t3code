@@ -146,12 +146,16 @@ import {
 } from "./mcpExtensionSource.ts";
 import { ompTodoStepsFromToolEnd, sameOmpTodoSteps } from "./plans.ts";
 import {
-  makeOmpHostScreensReader,
-  makeOmpScreenRpc,
   makeOmpSessionScreenApps,
+  NO_OMP_SCREENS,
+  ompScreensReport,
+  ompScreenUnavailableReason,
+  type OmpScreensReport,
   prepareOmpScreenCard,
   type OmpScreenCard,
 } from "./screens.ts";
+import { materializeOmpScreensExtension, makeOmpScreensTransport } from "./screensExtension.ts";
+import { makeOmpScreensSocket } from "./screensSocket.ts";
 import { OMP_UI_SERVER, stripForeignMcpAppReference } from "./screenTools.ts";
 
 export const OMP_PROVIDER = ProviderDriverKind.make("omp");
@@ -164,6 +168,8 @@ const OMP_PLAN_REVIEW_QUESTION_ID = "plan-review";
 
 const STREAM_FLUSH_MS = 50;
 const OMP_REQUEST_TIMEOUT_MS = 15_000;
+/** How long a screen command waits for the screens extension's first report of a session. */
+const OMP_SCREENS_REPORT_WAIT = Duration.seconds(2);
 const OMP_SESSION_TIMEOUT_MS = 60_000;
 const MAX_EXTENSION_STATUSES = 32;
 const MAX_EXTENSION_STATUS_KEY_LENGTH = 256;
@@ -782,7 +788,7 @@ export const makeOmpAdapterV2 = Effect.fn("makeOmpAdapterV2")(function* (
       const scope = yield* Effect.scope;
       const cwd = input.runtimePolicy.cwd ?? host.paths.cwd;
       const mcpSession = yield* mcpSessions.read(input.threadId);
-      const provideCacheFs = <A, E>(effect: Effect.Effect<A, E, FileSystem.FileSystem>) =>
+      const provideCacheFs = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
         effect.pipe(
           Effect.provideService(FileSystem.FileSystem, fileSystem),
           Effect.mapError(
@@ -798,6 +804,14 @@ export const makeOmpAdapterV2 = Effect.fn("makeOmpAdapterV2")(function* (
       const extensionPath = yield* provideCacheFs(
         materializeOmpT3McpExtension(host.paths.providerStatusCacheDir),
       );
+      // The screens extension serves the screen cards on a socket private to this omp process.
+      // Its directory is removed at close, after omp exits (finalizers run in reverse order).
+      const screensTransport = yield* provideCacheFs(
+        Effect.flatMap(
+          materializeOmpScreensExtension(host.paths.providerStatusCacheDir),
+          makeOmpScreensTransport,
+        ),
+      );
       const resolvedLaunchArgs = resolveOmpLaunchArgs(options.settings.launchArgs);
       if (!resolvedLaunchArgs.ok) {
         return yield* protocolError(resolvedLaunchArgs.message);
@@ -808,6 +822,7 @@ export const makeOmpAdapterV2 = Effect.fn("makeOmpAdapterV2")(function* (
         environment: { ...options.environment, T3CODE_THREAD_ID: input.threadId },
         mcpSession,
         extensionPath,
+        screens: screensTransport,
         runtimeMode: input.runtimePolicy.runtimeMode,
         ...(isOmpPlanModeSelection(input.modelSelection)
           ? {
@@ -1080,8 +1095,17 @@ export const makeOmpAdapterV2 = Effect.fn("makeOmpAdapterV2")(function* (
       const request = (record: OmpRpcRecord, timeoutMs = OMP_REQUEST_TIMEOUT_MS) =>
         connection.request(record, timeoutMs);
 
-      // Screens whose commands open an app card instead of reaching omp.
-      const hostScreens = makeOmpHostScreensReader(connection.readyFrame);
+      // The screens extension's latest report: which screen commands open an app card rather than
+      // a failed one. omp runs `session_start` before it answers any command, so the first report
+      // is already read when the first turn starts, though the event pump may not have reached it.
+      let screensReport: OmpScreensReport | undefined;
+      const firstScreensReport = yield* Deferred.make<void>();
+      const screensSocket = makeOmpScreensSocket({
+        socketPath: screensTransport.socketPath,
+        token: screensTransport.token,
+        timeoutMs: OMP_REQUEST_TIMEOUT_MS,
+      });
+      yield* Effect.addFinalizer(() => screensSocket.close);
 
       const nonNegativeInteger = (input: unknown, key: string): number | undefined => {
         const value = recordNumber(input, key);
@@ -2631,7 +2655,31 @@ export const makeOmpAdapterV2 = Effect.fn("makeOmpAdapterV2")(function* (
         });
       });
 
-      // The app card a screen command opens; a failed snapshot leaves a failed row without a card.
+      /**
+       * The card an exact screen command opens, or null for any other message. The card is failed,
+       * with the reason as its output, when the session's omp cannot serve the screen.
+       */
+      const screenCardFor = Effect.fnUntraced(function* (
+        message: { readonly text: string; readonly attachments: ReadonlyArray<unknown> },
+        threadId: string,
+      ) {
+        const screen = message.attachments.length > 0 ? null : parseOmpScreenCommand(message.text);
+        if (screen === null) return null;
+        if (screensReport === undefined) {
+          yield* Deferred.await(firstScreensReport).pipe(
+            Effect.timeoutOption(OMP_SCREENS_REPORT_WAIT),
+          );
+        }
+        return yield* prepareOmpScreenCard({
+          attachmentsDir: host.paths.attachmentsDir,
+          threadId,
+          screen,
+          settings: host.settings.get,
+          unavailable: ompScreenUnavailableReason(screensReport, screen),
+        }).pipe(Effect.provideService(FileSystem.FileSystem, fileSystem));
+      });
+
+      // The app card a screen command opens, or a failed row saying why it cannot open.
       const emitScreenCard = Effect.fnUntraced(function* (
         turn: ActiveOmpTurn,
         card: OmpScreenCard,
@@ -2639,7 +2687,8 @@ export const makeOmpAdapterV2 = Effect.fn("makeOmpAdapterV2")(function* (
         const emittedAt = yield* DateTime.now;
         // A steered command can open more cards in the same turn.
         const nativeItemId = `omp-ui:${turn.providerTurn.id}:${turn.nextItemOrdinal}`;
-        const status = card.output === undefined ? "failed" : "completed";
+        const failure = "failure" in card.output ? card.output.failure : undefined;
+        const status = failure === undefined ? "completed" : "failed";
         yield* emitItemNode(turn, nativeItemId, "tool_call", status, emittedAt, emittedAt);
         yield* emit({
           type: "turn_item.updated",
@@ -2658,7 +2707,7 @@ export const makeOmpAdapterV2 = Effect.fn("makeOmpAdapterV2")(function* (
             }),
             toolName: card.toolName,
             input: card.input,
-            ...(card.output === undefined ? {} : { output: card.output }),
+            output: failure ?? card.output,
           },
         });
       });
@@ -3358,6 +3407,12 @@ export const makeOmpAdapterV2 = Effect.fn("makeOmpAdapterV2")(function* (
       });
 
       const handleSessionEvent = Effect.fnUntraced(function* (event: OmpRpcRecord) {
+        const reportedScreens = ompScreensReport(event);
+        if (reportedScreens !== undefined) {
+          screensReport = reportedScreens;
+          yield* Deferred.succeed(firstScreensReport, undefined);
+          return;
+        }
         if (event["type"] === "t3.extension_status_reset") {
           const reset = extensionStatusReset;
           if (reset !== null && event["reset"] === reset) {
@@ -4371,10 +4426,10 @@ export const makeOmpAdapterV2 = Effect.fn("makeOmpAdapterV2")(function* (
           return sessionEntity;
         },
         events: Stream.fromQueue(events),
-        // The omp-ui cards that screen commands open call omp's host commands on this session.
+        // The omp-ui cards that screen commands open call the screens extension of this session.
         mcpApps: makeOmpSessionScreenApps({
-          rpc: makeOmpScreenRpc(request),
-          hostScreens,
+          rpc: screensSocket,
+          screens: () => screensReport?.screens ?? NO_OMP_SCREENS,
         }),
         hasPendingBackgroundWork: Effect.sync(hasBackgroundWork),
         hasPendingBackgroundWorkForThread: (providerThread, probeOptions) =>
@@ -4462,21 +4517,12 @@ export const makeOmpAdapterV2 = Effect.fn("makeOmpAdapterV2")(function* (
               turnInput.message.createdBy === "agent" &&
               turnInput.message.creationSource === "provider";
             const resumed = turnInput.resume === true;
-            // A supported screen command opens its app card; omp never sees the text.
-            const screen =
-              continuation || resumed || turnInput.message.attachments.length > 0
-                ? null
-                : parseOmpScreenCommand(turnInput.message.text, hostScreens());
-            // Store the card's document before turn installation so failures cannot strand activeTurn.
+            // A screen command opens its card; omp never sees the text. Store the card's document
+            // before turn installation so failures cannot strand activeTurn.
             const screenCard =
-              screen === null
+              continuation || resumed
                 ? null
-                : yield* prepareOmpScreenCard({
-                    attachmentsDir: host.paths.attachmentsDir,
-                    threadId: turnInput.threadId,
-                    screen,
-                    settings: host.settings.get,
-                  }).pipe(Effect.provideService(FileSystem.FileSystem, fileSystem));
+                : yield* screenCardFor(turnInput.message, turnInput.threadId);
             if (!continuation && screenCard === null) {
               yield* applySelection(turnInput.modelSelection);
             }
@@ -4655,20 +4701,8 @@ export const makeOmpAdapterV2 = Effect.fn("makeOmpAdapterV2")(function* (
             if (turn === null || turn.providerTurn.id !== steerInput.providerTurnId) {
               return yield* protocolError(`Omp turn ${steerInput.providerTurnId} is not active`);
             }
-            // A supported screen command opens its card in the running turn; omp never sees it.
-            const screen =
-              steerInput.message.attachments.length > 0
-                ? null
-                : parseOmpScreenCommand(steerInput.message.text, hostScreens());
-            const screenCard =
-              screen === null
-                ? null
-                : yield* prepareOmpScreenCard({
-                    attachmentsDir: host.paths.attachmentsDir,
-                    threadId: turn.turnInput.threadId,
-                    screen,
-                    settings: host.settings.get,
-                  }).pipe(Effect.provideService(FileSystem.FileSystem, fileSystem));
+            // A screen command opens its card in the running turn; omp never sees it.
+            const screenCard = yield* screenCardFor(steerInput.message, turn.turnInput.threadId);
             const compactCommand =
               screenCard === null ? parseOmpCompactCommand(steerInput.message.text) : null;
             const payload =

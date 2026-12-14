@@ -25,6 +25,7 @@ import {
   OMP_REPLAY_ANY,
   OMP_REPLAY_STATE_DIR,
   OMP_RPC_REPLAY_PROTOCOL,
+  OmpOrchestratorReplayHarness,
   ompRecordLabel,
 } from "../src/orchestration-v2/Adapters/OmpAdapterV2.testkit.ts";
 import * as OmpAdapterV2Testkit from "../src/orchestration-v2/Adapters/OmpAdapterV2.testkit.ts";
@@ -34,12 +35,12 @@ import { checkOmpProviderStatus, ompResumeCopyPath } from "@t3tools/provider-omp
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import { provideDeterministicTestRuntime } from "../src/orchestration-v2/testkit/DeterministicRuntime.ts";
 import { OMP_REPLAY_FIXTURES } from "../src/orchestration-v2/testkit/fixtures/omp/index.ts";
-import {
-  runOmpReplayFixture,
-  runOmpScenario,
-} from "../src/orchestration-v2/testkit/fixtures/omp/replay.ts";
 import { materializeFixtureInput } from "../src/orchestration-v2/testkit/fixtures/shared.ts";
-import { enabledInstanceSettings } from "../src/orchestration-v2/testkit/ProviderReplayHarness.ts";
+import { runReplayFixture } from "../src/orchestration-v2/testkit/ProviderReplayFixtures.ts";
+import {
+  enabledInstanceSettings,
+  runOrchestratorV2ProviderReplayScenario,
+} from "../src/orchestration-v2/testkit/ProviderReplayHarness.ts";
 import { makeCheckpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
 
 // Keep user skills, rules, context files and extensions out of the recording; the T3 extension
@@ -387,9 +388,11 @@ const recordFixture = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const outputPath = readArgValue("--out") ?? (yield* path.fromFileUrl(variant.transcriptFile));
-  const verify = runOmpReplayFixture(fixture, {
-    ...variant,
-    transcriptFile: NodeURL.pathToFileURL(outputPath),
+  const verify = runReplayFixture({
+    fixtureName: fixture.name,
+    buildInput: fixture.buildInput,
+    driver: { ...variant, transcriptFile: NodeURL.pathToFileURL(outputPath) },
+    harness: OmpOrchestratorReplayHarness,
   });
   if (verifyOnly) {
     yield* verify;
@@ -436,8 +439,7 @@ const recordFixture = Effect.gen(function* () {
       driver: variant.driver,
       modelSelection: variant.modelSelection,
     }).pipe(Effect.provide(IdAllocator.layer));
-    // App-card fixtures then call their card's MCP App tools, which reach omp on this session.
-    yield* runOmpScenario(
+    yield* runOrchestratorV2ProviderReplayScenario(
       {
         name: `${fixture.name}/omp:record`,
         transcript: placeholder,
@@ -458,7 +460,6 @@ const recordFixture = Effect.gen(function* () {
           }),
       },
       { settings: enabledInstanceSettings(variant) },
-      variant.appCalls?.calls ?? [],
     );
   }).pipe(
     Effect.scoped,

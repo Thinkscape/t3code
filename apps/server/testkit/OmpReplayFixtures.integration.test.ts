@@ -2,8 +2,9 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as Effect from "effect/Effect";
 import { describe, it } from "@effect/vitest";
 
+import { OmpOrchestratorReplayHarness } from "../Adapters/OmpAdapterV2.testkit.ts";
 import { OMP_REPLAY_FIXTURES } from "./fixtures/omp/index.ts";
-import { runOmpReplayFixture } from "./fixtures/omp/replay.ts";
+import { runReplayFixture } from "./ProviderReplayFixtures.ts";
 
 // omp fixtures live in their own list (fixtures/omp), so this mirrors itRunsReplayFixtures over it.
 describe("omp replay fixtures", () => {
@@ -14,6 +15,11 @@ describe("omp replay fixtures", () => {
       ),
     ),
   )("runs %s/%s through OrchestratorV2 using deterministic replay", ([, , fixture, provider]) =>
-    runOmpReplayFixture(fixture, provider).pipe(Effect.provide(NodeCrypto.layerSecureRandom)),
+    runReplayFixture({
+      fixtureName: fixture.name,
+      buildInput: fixture.buildInput,
+      driver: provider,
+      harness: OmpOrchestratorReplayHarness,
+    }).pipe(Effect.provide(NodeCrypto.layerSecureRandom)),
   );
 });

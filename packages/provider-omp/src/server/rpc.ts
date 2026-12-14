@@ -20,19 +20,10 @@ import {
 
 import { signalProcessGroup } from "@t3tools/provider-core/server/processGroup";
 
-/** A failed response from omp, as opposed to a transport failure. */
-const OmpRpcResponseFailure = Schema.Struct({
-  message: Schema.String,
-  code: Schema.optional(Schema.String),
-  details: Schema.optional(Schema.Unknown),
-});
-
 export class OmpRpcError extends Schema.TaggedError<OmpRpcError>()("OmpRpcError", {
   operation: Schema.String,
   detail: Schema.optional(Schema.String),
   cause: Schema.optional(Schema.Defect()),
-  /** Set only when omp answered the request with `success: false`. */
-  response: Schema.optional(OmpRpcResponseFailure),
 }) {
   override get message(): string {
     return `Omp RPC ${this.operation} failed${this.detail === undefined ? "" : `: ${this.detail}`}.`;
@@ -90,11 +81,6 @@ export interface OmpRpcConnection {
   readonly events: Queue.Queue<OmpRpcRecord, OmpRpcError>;
   readonly exited: Effect.Effect<number, OmpRpcError>;
   readonly terminate: Effect.Effect<void>;
-  /**
-   * omp's `ready` frame (capabilities such as `hostScreens`), once read. omp writes it before
-   * reading stdin, so it is known by the time any response arrives.
-   */
-  readonly readyFrame: () => OmpRpcRecord | undefined;
 }
 
 const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
@@ -378,14 +364,12 @@ export const makeOmpRpcConnection = Effect.fnUntraced(function* (options: OmpRpc
   });
 
   let maxReassembledFrameBytes = DEFAULT_MAX_REASSEMBLED_FRAME_BYTES;
-  let readyFrame: OmpRpcRecord | undefined;
   const assembleChunks = makeOmpChunkAssembler(() => maxReassembledFrameBytes);
 
   const routeRecord =
     /* Protocol records and writes include streaming deltas; avoid a span per record. */
     Effect.fnUntraced(function* (record: OmpRpcRecord) {
       if (record["type"] === "ready") {
-        readyFrame = record;
         const advertised = record["maxReassembledFrameBytes"];
         if (isNonNegativeInteger(advertised) && advertised > 0) {
           maxReassembledFrameBytes = advertised;
@@ -407,22 +391,12 @@ export const makeOmpRpcConnection = Effect.fnUntraced(function* (options: OmpRpc
           if (record["success"] === true) {
             yield* Deferred.succeed(pending.deferred, record["data"]);
           } else {
-            const code = record["code"];
-            const details = record["details"];
             yield* Deferred.fail(
               pending.deferred,
               new OmpRpcError({
                 operation: String(record["command"] ?? "request"),
                 detail: summarizeOmpError(record["error"]),
                 ...(record["error"] === undefined ? {} : { cause: record["error"] }),
-                response: {
-                  message:
-                    typeof record["error"] === "string"
-                      ? record["error"]
-                      : summarizeOmpError(record["error"]),
-                  ...(Predicate.isString(code) ? { code } : {}),
-                  ...(details === undefined ? {} : { details }),
-                },
               }),
             );
           }
@@ -607,6 +581,5 @@ export const makeOmpRpcConnection = Effect.fnUntraced(function* (options: OmpRpc
     terminate: failTransport(
       new OmpRpcError({ operation: "terminate", detail: "omp process was stopped" }),
     ).pipe(Effect.andThen(terminateProcess), Effect.ignore, Effect.uninterruptible),
-    readyFrame: () => readyFrame,
   } satisfies OmpRpcConnection;
 });

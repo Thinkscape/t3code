@@ -3,7 +3,7 @@
 import { ProviderDriverKind } from "@t3tools/contracts";
 
 import { providerThreadResumeInput } from "../provider_thread_resume/input.ts";
-import type { OrchestratorReplayFixture } from "../shared.ts";
+import type { OrchestratorReplayFixture, ProviderOrchestratorReplayVariant } from "../shared.ts";
 import { simpleInput } from "../simple/input.ts";
 import { turnInterruptMidToolInput } from "../turn_interrupt_mid_tool/input.ts";
 import { ompApprovalApprovedInput, ompApprovalDeclinedInput } from "./approvals/input.ts";
@@ -22,12 +22,8 @@ import { assertOmpFileEditOutput } from "./file_edit/output.ts";
 import { ompPlanReviewInput } from "./plan_review/input.ts";
 import { assertOmpPlanReviewOutput } from "./plan_review/output.ts";
 import { assertOmpProviderThreadResumeOutput } from "./provider_thread_resume/output.ts";
-import type { OmpReplayFixture, OmpReplayVariant } from "./replay.ts";
-import { OMP_SETTINGS_SCREEN_APP_CALLS, ompSettingsScreenInput } from "./settings_screen/input.ts";
-import {
-  assertOmpSettingsScreenAppCalls,
-  assertOmpSettingsScreenOutput,
-} from "./settings_screen/output.ts";
+import { ompSettingsScreenInput } from "./settings_screen/input.ts";
+import { assertOmpSettingsScreenOutput } from "./settings_screen/output.ts";
 import { OMP_MODEL_SELECTION, OMP_PLAN_MODEL_SELECTION } from "./shared.ts";
 import { assertOmpSimpleOutput } from "./simple/output.ts";
 import { ompSubagentBatchInput, ompSubagentFailureInput } from "./subagents/input.ts";
@@ -43,8 +39,9 @@ function ompFixture(
   name: string,
   buildInput: OrchestratorReplayFixture["buildInput"],
   transcript: string,
-  variant: Pick<OmpReplayVariant, "assertOutput"> & Partial<OmpReplayVariant>,
-): OmpReplayFixture {
+  variant: Pick<ProviderOrchestratorReplayVariant, "assertOutput"> &
+    Partial<ProviderOrchestratorReplayVariant>,
+): OrchestratorReplayFixture {
   return {
     name,
     buildInput,
@@ -59,7 +56,7 @@ function ompFixture(
   };
 }
 
-export const OMP_REPLAY_FIXTURES: ReadonlyArray<OmpReplayFixture> = [
+export const OMP_REPLAY_FIXTURES: ReadonlyArray<OrchestratorReplayFixture> = [
   ompFixture("simple", simpleInput, "./simple/transcript.ndjson", {
     assertOutput: assertOmpSimpleOutput,
   }),
@@ -120,9 +117,5 @@ export const OMP_REPLAY_FIXTURES: ReadonlyArray<OmpReplayFixture> = [
   }),
   ompFixture("omp_settings_screen", ompSettingsScreenInput, "./settings_screen/transcript.ndjson", {
     assertOutput: assertOmpSettingsScreenOutput,
-    appCalls: {
-      calls: OMP_SETTINGS_SCREEN_APP_CALLS,
-      assertResults: assertOmpSettingsScreenAppCalls,
-    },
   }),
 ];

@@ -1,5 +1,5 @@
 {"type":"transcript_start","provider":"omp","protocol":"omp.rpc-ui-jsonl","version":"18.20.0","scenario":"omp_bash_tool","metadata":{"generatedBy":"live-omp-recorder","ompVersion":"18.20.0","model":"anthropic/claude-haiku-5-5","launchArgs":"--session-dir /omp-sessions --no-extensions --no-skills --no-rules --no-context-files"}}
-{"type":"expect_outbound","label":"process_start","frame":{"type":"process_start","args":["--mode","rpc-ui","--session-dir","/omp-sessions","--no-extensions","--no-skills","--no-rules","--no-context-files","--no-title","--no-lsp","--approval-mode","yolo","--extension","<any>"]}}
+{"type":"expect_outbound","label":"process_start","frame":{"type":"process_start","args":["--mode","rpc-ui","--session-dir","/omp-sessions","--no-extensions","--no-skills","--no-rules","--no-context-files","--no-title","--no-lsp","--approval-mode","yolo","--extension","<any>","--extension","<any>"]}}
 {"type":"expect_outbound","label":"negotiate_protocol","frame":{"id":"t3-protocol","type":"negotiate_protocol","protocolVersion":2}}
 {"type":"expect_outbound","label":"set_ask_dialog","frame":{"type":"set_ask_dialog","enabled":true,"id":"t3-0"}}
 {"type":"emit_inbound","label":"ready","frame":{"type":"ready","protocolVersion":1,"supportedProtocolVersions":[1,2],"maxFrameBytes":1048576,"maxReassembledFrameBytes":67108864,"supportsBashExcludeFromContext":true}}

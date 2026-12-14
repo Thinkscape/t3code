@@ -195,6 +195,11 @@
         "src/htmlRender/{bootstrap,escape,filePreviewScroll,nativeOpenImage,selection}.js!",
       ],
     },
+    "packages/provider-omp": {
+      "includeEntryExports": true,
+      // The omp screens extension runs inside omp, which resolves its imports; T3 embeds it as text.
+      "ignore": ["omp-extension/**"],
+    },
     "packages/effect-acp": {
       "includeEntryExports": true,
       "entry": ["test/fixtures/*.ts"],

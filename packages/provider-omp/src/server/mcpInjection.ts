@@ -12,6 +12,11 @@ import {
   T3_OMP_PLAN_REVIEW_ENV,
   T3_OMP_MCP_EXTENSION_PATH_ENV,
 } from "./mcpExtensionSource.ts";
+import {
+  T3_OMP_SCREENS_SOCKET_ENV,
+  T3_OMP_SCREENS_TOKEN_ENV,
+  type OmpScreensTransport,
+} from "./screensExtension.ts";
 
 /**
  * omp's own approval mode for a T3 runtime mode; omp's per-tool tiers (read/write/exec) then
@@ -277,6 +282,8 @@ export function buildOmpRpcLaunch(input: {
   readonly environment: NodeJS.ProcessEnv;
   readonly mcpSession: McpProviderSessionConfig | undefined;
   readonly extensionPath: string | undefined;
+  /** The screens extension and its socket; ignored with `disableExtensions`. */
+  readonly screens?: OmpScreensTransport | undefined;
   readonly sessionPath?: string | undefined;
   readonly ephemeral?: boolean;
   readonly disableExtensions?: boolean;
@@ -294,6 +301,7 @@ export function buildOmpRpcLaunch(input: {
 } {
   const hasT3Extension = input.disableExtensions !== true && input.extensionPath !== undefined;
   const hasT3Mcp = hasT3Extension && input.mcpSession !== undefined;
+  const screens = input.disableExtensions === true ? undefined : input.screens;
   const planExecutionModel = hasT3Extension ? input.planExecutionModel : undefined;
   const extensionSafeArgs =
     input.disableExtensions === true
@@ -329,12 +337,18 @@ export function buildOmpRpcLaunch(input: {
   ) {
     args.push("--extension", input.extensionPath);
   }
+  if (screens !== undefined && !hasExplicitExtension(args, screens.extensionPath)) {
+    args.push("--extension", screens.extensionPath);
+  }
   const environment = { ...input.environment };
   // MCP credentials belong to this T3 session; discard inherited server/parent credentials.
   delete environment[T3_MCP_URL_ENV];
   delete environment[T3_MCP_BEARER_ENV];
   delete environment[T3_OMP_MCP_EXTENSION_PATH_ENV];
   delete environment[T3_OMP_PLAN_REVIEW_ENV];
+  // So is the screens socket: an inherited one belongs to another omp process.
+  delete environment[T3_OMP_SCREENS_SOCKET_ENV];
+  delete environment[T3_OMP_SCREENS_TOKEN_ENV];
 
   return {
     args,
@@ -344,6 +358,12 @@ export function buildOmpRpcLaunch(input: {
         ? { [T3_OMP_MCP_EXTENSION_PATH_ENV]: input.extensionPath }
         : {}),
       ...(planExecutionModel === undefined ? {} : { [T3_OMP_PLAN_REVIEW_ENV]: "1" }),
+      ...(screens === undefined
+        ? {}
+        : {
+            [T3_OMP_SCREENS_SOCKET_ENV]: screens.socketPath,
+            [T3_OMP_SCREENS_TOKEN_ENV]: screens.token,
+          }),
       ...(hasT3Mcp && input.mcpSession !== undefined
         ? {
             [T3_MCP_URL_ENV]: input.mcpSession.endpoint,

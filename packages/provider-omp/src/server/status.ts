@@ -44,7 +44,6 @@ import {
   withOmpBuiltinSlashCommands,
   type OmpDiscoveredCommands,
 } from "./commands.ts";
-import { parseOmpHostScreens } from "./screens.ts";
 import { readOmpUsageLimits } from "./usageLimits.ts";
 
 const OMP_PRESENTATION = {
@@ -168,7 +167,6 @@ const discoverOmpViaRpc = Effect.fn("OmpProviderStatus.discoverOmpViaRpc")(funct
     .pipe(Effect.orElseSucceed(() => undefined));
   const discoveredModels = yield* Effect.fromResult(parseDiscoveredModels(modelsData, stateData));
   const { slashCommands, skills } = parseOmpDiscoveredCommands(commandsData);
-  const screens = parseOmpHostScreens(connection.readyFrame());
   // Omp lists only models of providers it holds credentials for, including extension, virtual and
   // --api-key ones. Turns need only the provider's credentials, so uncatalogued model ids still run.
   const activeModel = recordField(stateData, "model");
@@ -176,7 +174,7 @@ const discoverOmpViaRpc = Effect.fn("OmpProviderStatus.discoverOmpViaRpc")(funct
   const activeModelId = recordString(activeModel, "id");
   return {
     models: discoveredModels,
-    slashCommands: withOmpBuiltinSlashCommands(slashCommands, screens),
+    slashCommands: withOmpBuiltinSlashCommands(slashCommands),
     skills,
     authenticated: discoveredModels.length > 0,
     unavailableActiveModel:
@@ -203,8 +201,7 @@ export const discoverOmpCommandsForCwd = Effect.fn("discoverOmpCommandsForCwd")(
     // A failed read must not replace a previously usable workspace catalog with an empty one.
     const commandsData = yield* connection.request({ type: "get_available_commands" });
     const { slashCommands, skills } = parseOmpDiscoveredCommands(commandsData);
-    const screens = parseOmpHostScreens(connection.readyFrame());
-    return { slashCommands: withOmpBuiltinSlashCommands(slashCommands, screens), skills };
+    return { slashCommands: withOmpBuiltinSlashCommands(slashCommands), skills };
   },
   Effect.scoped,
   Effect.timeoutOrElse({

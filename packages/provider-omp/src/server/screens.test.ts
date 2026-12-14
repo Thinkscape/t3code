@@ -4,14 +4,21 @@ import { MCP_APP_MAX_HTML_BYTES } from "@t3tools/shared/mcpApp";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 
-import { OmpRpcError, OmpRpcTimeoutError } from "./rpc.ts";
 import {
   createOmpScreenAttachmentId,
-  makeOmpHostScreensReader,
-  ompScreenRpcFailure,
-  parseOmpHostScreens,
+  OMP_SCREENS_WIDGET,
+  ompScreensReport,
+  ompScreenUnavailableReason,
   snapshotOmpScreenApp,
 } from "./screens.ts";
+
+const report = (lines: unknown, widgetKey = OMP_SCREENS_WIDGET) => ({
+  type: "extension_ui_request",
+  id: "w-1",
+  method: "setWidget",
+  widgetKey,
+  widgetLines: lines,
+});
 
 // apps/server/src/attachmentStore.ts ATTACHMENT_ID_PATTERN, which thread deletion and the asset
 // route parse; the snapshot must keep producing ids it accepts.
@@ -19,22 +26,53 @@ const ATTACHMENT_ID_PATTERN =
   /^([a-z0-9_]+(?:-[a-z0-9_]+)*)-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:-([a-z0-9]{1,10}))?$/i;
 
 describe("omp screens", () => {
-  it("reads only the screens omp's ready frame lists", () => {
-    assert.deepEqual([...parseOmpHostScreens({ type: "ready" })], []);
-    assert.deepEqual([...parseOmpHostScreens({ type: "ready", hostScreens: "settings" })], []);
-    assert.deepEqual(
-      [...parseOmpHostScreens({ type: "ready", hostScreens: ["agents", "plugins", "settings"] })],
-      ["settings", "agents"],
+  it("reads the screens the extension reports, ignoring ones T3 does not know", () => {
+    const listed = JSON.stringify({
+      protocol: 1,
+      screens: ["agents", "plugins", "settings"],
+      session: "registry",
+    });
+    const reported = ompScreensReport(report([listed]));
+    assert.deepEqual([...(reported?.screens ?? [])], ["settings", "agents"]);
+    assert.isUndefined(ompScreenUnavailableReason(reported, "agents"));
+    assert.equal(
+      ompScreenUnavailableReason(reported, "advisor"),
+      "omp's screens extension does not offer this screen",
     );
   });
 
-  it("knows no screens until the ready frame arrives", () => {
-    let ready: Record<string, unknown> | undefined;
-    const screens = makeOmpHostScreensReader(() => ready);
-    assert.equal(screens().size, 0);
-    ready = { type: "ready", hostScreens: ["advisor"] };
-    assert.deepEqual([...screens()], ["advisor"]);
-    assert.strictEqual(screens(), screens());
+  it("treats a failed, cleared, unreadable or other-protocol report as no screens", () => {
+    for (const lines of [
+      [JSON.stringify({ protocol: 2, screens: ["settings"] })],
+      [JSON.stringify({ screens: ["settings"] })],
+      ["{not json"],
+      undefined,
+    ]) {
+      const reported = ompScreensReport(report(lines));
+      assert.equal(reported?.screens.size, 0);
+      assert.equal(
+        ompScreenUnavailableReason(reported, "settings"),
+        "omp's screens extension is not running in this session",
+      );
+    }
+    // No report at all reads the same.
+    assert.equal(
+      ompScreenUnavailableReason(undefined, "settings"),
+      "omp's screens extension is not running in this session",
+    );
+    // A failed report's reason is shown, on one line.
+    const failed = ompScreensReport(
+      report([
+        JSON.stringify({ protocol: 1, screens: [], reason: "  no host session\nstack trace" }),
+      ]),
+    );
+    assert.equal(failed?.screens.size, 0);
+    assert.equal(ompScreenUnavailableReason(failed, "settings"), "no host session");
+  });
+
+  it("leaves other widgets, such as the bridge's tool reports, alone", () => {
+    const listed = JSON.stringify({ protocol: 1, screens: ["settings"] });
+    assert.isUndefined(ompScreensReport(report([listed], "t3-code:tool-result")));
   });
 
   it("gives card documents attachment ids in apps/server's html attachment format", () => {
@@ -87,34 +125,4 @@ describe("omp screens", () => {
       ]);
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
-
-  it("passes omp's coded failures to the app and reports a lost omp as a stopped session", () => {
-    assert.deepEqual(
-      ompScreenRpcFailure(
-        new OmpRpcError({
-          operation: "apply_settings",
-          detail: "Invalid settings",
-          response: {
-            message: "Invalid settings",
-            code: "invalid",
-            details: [{ path: "display.theme", message: "Unknown theme" }],
-          },
-        }),
-      ),
-      {
-        code: "invalid",
-        message: "Invalid settings",
-        details: [{ path: "display.theme", message: "Unknown theme" }],
-      },
-    );
-    assert.deepEqual(
-      ompScreenRpcFailure(new OmpRpcError({ operation: "read", detail: "omp exited" })).code,
-      "session-stopped",
-    );
-    assert.deepEqual(
-      ompScreenRpcFailure(new OmpRpcTimeoutError({ operation: "get_agents", timeoutMs: 15_000 }))
-        .code,
-      "timeout",
-    );
-  });
 });

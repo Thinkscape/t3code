@@ -1,6 +1,7 @@
 import { expect, it } from "@effect/vitest";
 import { T3_OMP_PLAN_REVIEW_ENV } from "./mcpExtensionSource.ts";
 import { buildOmpRpcLaunch, resolveOmpLaunchArgs } from "./mcpInjection.ts";
+import { T3_OMP_SCREENS_SOCKET_ENV, T3_OMP_SCREENS_TOKEN_ENV } from "./screensExtension.ts";
 
 it.each([
   "--restore",
@@ -87,4 +88,56 @@ it("starts plan mode only together with the review extension", () => {
   const defaultMode = buildOmpRpcLaunch({ ...base, extensionPath: "/fixture/extension.ts" });
   expect(defaultMode.args).not.toContain("--plan-yolo");
   expect(defaultMode.env[T3_OMP_PLAN_REVIEW_ENV]).toBeUndefined();
+});
+
+it("injects the screens extension and its private socket next to the bridge", () => {
+  const screens = {
+    extensionPath: "/cache/omp-t3-screens/abc/index.ts",
+    socketPath: "/tmp/t3-omp-x/s.sock",
+    token: "f".repeat(64),
+  };
+  // Values inherited from a parent T3 or omp belong to another omp process.
+  const environment = {
+    [T3_OMP_SCREENS_SOCKET_ENV]: "/tmp/other/s.sock",
+    [T3_OMP_SCREENS_TOKEN_ENV]: "inherited",
+  };
+  const extensions = (args: ReadonlyArray<string>) =>
+    args.flatMap((arg, index) => (arg === "--extension" ? [args[index + 1]] : []));
+
+  const launch = buildOmpRpcLaunch({
+    launchArgs: [],
+    environment,
+    mcpSession: undefined,
+    extensionPath: "/cache/omp-t3-mcp-extension.ts",
+    screens,
+  });
+  expect(extensions(launch.args)).toEqual([
+    "/cache/omp-t3-mcp-extension.ts",
+    screens.extensionPath,
+  ]);
+  expect(launch.env[T3_OMP_SCREENS_SOCKET_ENV]).toBe(screens.socketPath);
+  expect(launch.env[T3_OMP_SCREENS_TOKEN_ENV]).toBe(screens.token);
+
+  // A user who already names the extension gets it once.
+  const named = buildOmpRpcLaunch({
+    launchArgs: ["--extension", screens.extensionPath],
+    environment,
+    mcpSession: undefined,
+    extensionPath: undefined,
+    screens,
+  });
+  expect(extensions(named.args)).toEqual([screens.extensionPath]);
+
+  // Forks and other extension-free launches get neither the extension nor a socket.
+  const forked = buildOmpRpcLaunch({
+    launchArgs: ["--extension", screens.extensionPath],
+    environment,
+    mcpSession: undefined,
+    extensionPath: undefined,
+    screens,
+    disableExtensions: true,
+  });
+  expect(extensions(forked.args)).toEqual([]);
+  expect(forked.env[T3_OMP_SCREENS_SOCKET_ENV]).toBeUndefined();
+  expect(forked.env[T3_OMP_SCREENS_TOKEN_ENV]).toBeUndefined();
 });
