@@ -21,9 +21,9 @@ wire-compatible with them:
 - no new agent-session import sources (official clients reject sources they do not know).
 
 omp features map onto what T3 already has: plan cards, todo lists, subagents with child threads,
-approvals, dialogs, model options and usage limits. The one new enum value, `omp` in
-`UsageProviderKind`, reaches official clients only inside `ForwardCompatibleArray`s, which skip
-entries they cannot decode.
+approvals, dialogs, model options, usage limits and MCP Apps (omp's terminal screens, below). The
+one new enum value, `omp` in `UsageProviderKind`, reaches official clients only inside
+`ForwardCompatibleArray`s, which skip entries they cannot decode.
 
 ## Commits
 
@@ -48,7 +48,8 @@ omp now uses upstream's instance-scoped `thread_model_selection.updated` event (
 Fork-owned (upstream never touches them):
 
 - `packages/provider-omp/**`: the provider (driver, adapter, RPC client, status, usage, text
-  generation, injected T3 extension) and its unit tests and NDJSON fixtures.
+  generation, injected T3 extension, the omp screen cards in `screens.ts`, `screenTools.ts` and
+  `screensApp/`) and its unit tests and NDJSON fixtures.
 - `apps/server/src/orchestration-v2/Adapters/OmpAdapterV2.testkit.ts`: replay harness.
 - `apps/server/src/orchestration-v2/testkit/OmpReplayFixtures.integration.test.ts` and
   `apps/server/src/orchestration-v2/testkit/fixtures/omp/**`: the omp replay fixtures. They have
@@ -106,7 +107,7 @@ push with `git push --force-with-lease origin omp-native`.
 - `vp run check` for workspace formatting, lint and types (plain `vp lint` lacks the Effect plugin);
 - `knip:check`;
 - provider-omp unit tests;
-- the 13 omp replay fixtures (`OmpReplayFixtures.integration.test.ts`).
+- the 14 omp replay fixtures (`OmpReplayFixtures.integration.test.ts`).
 
 The pre-commit hook runs `vp staged` (fmt, lint, knip) on each commit.
 
@@ -127,6 +128,11 @@ writes the transcript only after the recording replays. `--verify` replays the e
 and does not need omp. `--scenario status_discovery` records
 `packages/provider-omp/test/fixtures/status-discovery.ndjson`. After recording, update the
 fixture's `output.ts` assertions if needed and run `omp:gates`.
+
+A fixture with `appCalls` (`omp_settings_screen`) then calls its card's MCP App tools through
+T3's `McpAppRequests` while the session is open, as a client would; `fixtures/omp/replay.ts` runs
+those, the rest go through upstream's `runReplayFixture`. `omp_settings_screen` needs an omp
+whose `ready` frame lists `hostScreens` and calls no model.
 
 ## How omp reaches T3
 
@@ -150,6 +156,54 @@ list. What maps where, so a broken feature points at one place:
 | `subagent_*` events, `task`                                                                                                                                                                      | subagent rows and child threads                                                                                                               | `adapter.ts`                                                  |
 | `todo` tool results                                                                                                                                                                              | todo list                                                                                                                                     | `adapter.ts`                                                  |
 | `omp usage --json`                                                                                                                                                                               | limit bars                                                                                                                                    | `usageLimits.ts`                                              |
+| `ready.hostScreens`; the host-screen commands (`get_settings_panel`, `apply_settings`, `get_model_roles`, …)                                                                                     | `/settings`, `/roles`, `/advisor configure`, `/agents` open an `omp-ui` MCP App card; its tool calls run those commands                       | `commands.ts`, `screens.ts`, `screenTools.ts`, `screensApp/`  |
+
+### omp's screens as MCP App cards
+
+omp's settings, model-role (`/model` in its terminal), advisor and agents screens are terminal-only
+overlays. An omp whose `ready` frame lists `hostScreens` serves their data and edits as RPC host
+commands (`docs/rpc.md`, "Host screens"); no omp release has them until that change lands in
+can1357/oh-my-pi. Against an omp without `hostScreens` nothing below happens.
+
+- `commands.ts` intercepts `/settings`, `/roles`, `/advisor configure` and `/agents` typed exactly
+  (no arguments, no attachments) for each advertised screen, also as a steer during a run. omp
+  never sees the text and no agent run starts. `/roles` because T3's composer owns `/model`. The
+  slash menu gains `/settings`, `/roles` and `/agents`, which omp's RPC mode does not list.
+- `screens.ts` emits a `dynamic_tool` item `omp-ui.<screen>` whose output carries
+  `t3McpApp { server: "omp-ui", tool: <screen>, resourceUri: "ui://omp-ui/<screen>" }`, and
+  snapshots the app's HTML into the thread's attachments the way `apps/server`'s
+  `McpAppSnapshot.ts` does (provider packages cannot import `apps/server`). Input is
+  `{ screen, contractVersion, environment }`; the card's header shows the environment name.
+- `screenTools.ts` is the session's `mcpApps` for server `omp-ui`: one tool per omp command, all
+  `_meta.ui.visibility: ["app"]` so the model never sees them. `callTool` sends the omp command
+  with the tool's arguments as its params; omp's failure `code` and `details` come back as
+  `structuredContent`. Reads carry `readOnlyHint`; writes (`*_apply`, `advisor_save`,
+  `agents_generate_start`, `agents_save`) do not, so T3 asks before each.
+- `stripForeignMcpAppReference` drops `t3McpApp` from every ordinary omp tool output: a forged
+  reference in a tool result would otherwise render an app card the provider never created.
+- `screensApp/` is one self-contained HTML document for all four screens, routed on the tool
+  input's `screen`, styled only with the host's theme variables, speaking the MCP Apps bridge
+  (`packages/client-runtime/src/mcpApps/host.ts`).
+
+Why it is built this way:
+
+- **MCP Apps, not a custom frontend.** Official desktop, web and both iOS apps already render
+  MCP Apps, so the cards need no client edits, no new turn-item type and no protocol bump. A custom
+  frontend replaces the desktop app's web bundle: desktop only, and a fork of `apps/web`.
+- **Staged edits, one Apply.** T3 asks "Allow omp-ui to run …?" before every call not marked
+  `readOnlyHint`. Marking writes read-only to make edits live, as in omp's terminal, would switch
+  that prompt off by misdescribing the tools; one batch per Apply gives one prompt that shows the
+  whole change. omp checks the whole batch against a revision before writing anything.
+- **Model roles persist only.** T3 owns the thread's model selection, so omp's host commands
+  never switch the live session's model or thinking level; assigning `default` or changing
+  `defaultThinkingLevel` only saves the setting.
+- **Host commands in omp, not in the injected extension.** The extension could import omp's
+  settings internals, but it would break silently on an omp rename, and the gates replay without
+  omp. `omp config list --json` has no tab, group or label metadata and prints credentials.
+
+MCP Apps limits that shape the app: HTML up to 5 MB; full screen only after a click inside the
+frame (iOS reloads the document on the switch, so the app warns when a draft is unsaved); the
+calls need the thread's omp session running.
 
 ## When a new omp breaks something
 

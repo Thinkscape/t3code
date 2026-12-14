@@ -91,7 +91,11 @@ import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import { providerMessageTextWithAttachmentPaths } from "@t3tools/provider-core/server/attachmentPrompt";
 import { mcpToolPresentation } from "@t3tools/provider-core/server/mcpToolPresentation";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
-import { parseOmpCompactCommand, type OmpCompactCommand } from "./commands.ts";
+import {
+  parseOmpCompactCommand,
+  parseOmpScreenCommand,
+  type OmpCompactCommand,
+} from "./commands.ts";
 import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
@@ -141,6 +145,14 @@ import {
   ompPlanReviewMarkdown,
 } from "./mcpExtensionSource.ts";
 import { ompTodoStepsFromToolEnd, sameOmpTodoSteps } from "./plans.ts";
+import {
+  makeOmpHostScreensReader,
+  makeOmpScreenRpc,
+  makeOmpSessionScreenApps,
+  prepareOmpScreenCard,
+  type OmpScreenCard,
+} from "./screens.ts";
+import { OMP_UI_SERVER, stripForeignMcpAppReference } from "./screenTools.ts";
 
 export const OMP_PROVIDER = ProviderDriverKind.make("omp");
 const OMP_DRIVER_KIND = OMP_PROVIDER;
@@ -1068,6 +1080,9 @@ export const makeOmpAdapterV2 = Effect.fn("makeOmpAdapterV2")(function* (
       const request = (record: OmpRpcRecord, timeoutMs = OMP_REQUEST_TIMEOUT_MS) =>
         connection.request(record, timeoutMs);
 
+      // Screens whose commands open an app card instead of reaching omp.
+      const hostScreens = makeOmpHostScreensReader(connection.readyFrame);
+
       const nonNegativeInteger = (input: unknown, key: string): number | undefined => {
         const value = recordNumber(input, key);
         return value === undefined ? undefined : Math.max(0, Math.trunc(value));
@@ -1801,7 +1816,8 @@ export const makeOmpAdapterV2 = Effect.fn("makeOmpAdapterV2")(function* (
             return;
           }
         }
-        const output = ompToolOutput(resultRecord, toolName);
+        // Only the provider's own omp-ui items may open an app card.
+        const output = stripForeignMcpAppReference(ompToolOutput(resultRecord, toolName));
         yield* emit({
           type: "turn_item.updated",
           driver: OMP_PROVIDER,
@@ -2612,6 +2628,38 @@ export const makeOmpAdapterV2 = Effect.fn("makeOmpAdapterV2")(function* (
         pendingPrompts.clear();
         yield* Effect.forEach(pending, (prompt) => cancelPrompt(prompt, resolvedAt), {
           discard: true,
+        });
+      });
+
+      // The app card a screen command opens; a failed snapshot leaves a failed row without a card.
+      const emitScreenCard = Effect.fnUntraced(function* (
+        turn: ActiveOmpTurn,
+        card: OmpScreenCard,
+      ) {
+        const emittedAt = yield* DateTime.now;
+        // A steered command can open more cards in the same turn.
+        const nativeItemId = `omp-ui:${turn.providerTurn.id}:${turn.nextItemOrdinal}`;
+        const status = card.output === undefined ? "failed" : "completed";
+        yield* emitItemNode(turn, nativeItemId, "tool_call", status, emittedAt, emittedAt);
+        yield* emit({
+          type: "turn_item.updated",
+          driver: OMP_PROVIDER,
+          turnItem: {
+            ...baseItemFields(turn, nativeItemId, emittedAt, emittedAt),
+            status,
+            completedAt: emittedAt,
+            title: card.title,
+            type: "dynamic_tool",
+            ...mcpToolPresentation({
+              toolName: card.screen,
+              serverName: OMP_UI_SERVER,
+              serverDisplayName: "omp",
+              title: card.title,
+            }),
+            toolName: card.toolName,
+            input: card.input,
+            ...(card.output === undefined ? {} : { output: card.output }),
+          },
         });
       });
 
@@ -4323,6 +4371,11 @@ export const makeOmpAdapterV2 = Effect.fn("makeOmpAdapterV2")(function* (
           return sessionEntity;
         },
         events: Stream.fromQueue(events),
+        // The omp-ui cards that screen commands open call omp's host commands on this session.
+        mcpApps: makeOmpSessionScreenApps({
+          rpc: makeOmpScreenRpc(request),
+          hostScreens,
+        }),
         hasPendingBackgroundWork: Effect.sync(hasBackgroundWork),
         hasPendingBackgroundWorkForThread: (providerThread, probeOptions) =>
           Effect.sync(
@@ -4409,8 +4462,25 @@ export const makeOmpAdapterV2 = Effect.fn("makeOmpAdapterV2")(function* (
               turnInput.message.createdBy === "agent" &&
               turnInput.message.creationSource === "provider";
             const resumed = turnInput.resume === true;
-            if (!continuation) yield* applySelection(turnInput.modelSelection);
-            if (turnInput.appThread.title !== appliedSessionName) {
+            // A supported screen command opens its app card; omp never sees the text.
+            const screen =
+              continuation || resumed || turnInput.message.attachments.length > 0
+                ? null
+                : parseOmpScreenCommand(turnInput.message.text, hostScreens());
+            // Store the card's document before turn installation so failures cannot strand activeTurn.
+            const screenCard =
+              screen === null
+                ? null
+                : yield* prepareOmpScreenCard({
+                    attachmentsDir: host.paths.attachmentsDir,
+                    threadId: turnInput.threadId,
+                    screen,
+                    settings: host.settings.get,
+                  }).pipe(Effect.provideService(FileSystem.FileSystem, fileSystem));
+            if (!continuation && screenCard === null) {
+              yield* applySelection(turnInput.modelSelection);
+            }
+            if (screenCard === null && turnInput.appThread.title !== appliedSessionName) {
               yield* request({
                 type: "set_session_name",
                 name: turnInput.appThread.title,
@@ -4424,9 +4494,11 @@ export const makeOmpAdapterV2 = Effect.fn("makeOmpAdapterV2")(function* (
             // Resolve attachments before turn installation so failures cannot strand activeTurn.
             // Inject instructions through before_agent_start; wrapping user text breaks slash-command expansion.
             const compactCommand =
-              continuation || resumed ? null : parseOmpCompactCommand(turnInput.message.text);
+              continuation || resumed || screenCard !== null
+                ? null
+                : parseOmpCompactCommand(turnInput.message.text);
             const payload =
-              !continuation && !resumed && compactCommand === null
+              !continuation && !resumed && compactCommand === null && screenCard === null
                 ? yield* resolvePromptPayload(turnInput.message.text, turnInput.message.attachments)
                 : null;
             const startedAt = yield* DateTime.now;
@@ -4462,7 +4534,9 @@ export const makeOmpAdapterV2 = Effect.fn("makeOmpAdapterV2")(function* (
               resumed,
               admittedPrompts: 0,
               promptMayBeCommandOnly:
-                compactCommand !== null || (payload?.message.trimStart().startsWith("/") ?? false),
+                compactCommand !== null ||
+                screenCard !== null ||
+                (payload?.message.trimStart().startsWith("/") ?? false),
               latestCompactionAfterTokens: null,
               lastLiveUsedTokens: null,
               settleProbeGeneration: 0,
@@ -4495,6 +4569,8 @@ export const makeOmpAdapterV2 = Effect.fn("makeOmpAdapterV2")(function* (
               state.providerThread = turnInput.providerThread;
               state.activeTurn = activeTurn;
               activeTurn.adoptedWake = wake !== null && !continuation;
+              // A card-only turn wrote nothing to omp's session: leave its tree refs alone.
+              if (screenCard !== null && wake === null) activeTurn.stopTreeRefs = null;
               if (compactCommand !== null) {
                 yield* connection.send(compactRpcRecord(compactCommand));
                 pendingCompactResponses.push({
@@ -4528,9 +4604,13 @@ export const makeOmpAdapterV2 = Effect.fn("makeOmpAdapterV2")(function* (
                 lastRunOrdinal: turnInput.runOrdinal,
               });
               yield* updateProviderSession("running", null);
+              if (screenCard !== null) yield* emitScreenCard(activeTurn, screenCard);
               if (wake !== null) {
+                // A screen command during an omp-started run shows its card in that run's turn;
+                // with no prompt ack to wait for, a settle it already saw ends the turn, as for a
+                // continuation.
                 for (const event of wake.events) {
-                  if (!continuation && event["type"] === "session_settled") {
+                  if (!continuation && screenCard === null && event["type"] === "session_settled") {
                     activeTurn.nativeAborted = event["aborted"] === true;
                     activeTurn.settleWhenIdle = true;
                     continue;
@@ -4539,6 +4619,8 @@ export const makeOmpAdapterV2 = Effect.fn("makeOmpAdapterV2")(function* (
                 }
               } else if (continuation) {
                 yield* finalizeTurn(state);
+              } else if (screenCard !== null) {
+                yield* finalizeTurn(state, false);
               }
               if (outOfTurnExtensionErrors.length > 0) {
                 yield* Queue.offer(connection.events, { type: "t3.flush_extension_errors" });
@@ -4573,9 +4655,24 @@ export const makeOmpAdapterV2 = Effect.fn("makeOmpAdapterV2")(function* (
             if (turn === null || turn.providerTurn.id !== steerInput.providerTurnId) {
               return yield* protocolError(`Omp turn ${steerInput.providerTurnId} is not active`);
             }
-            const compactCommand = parseOmpCompactCommand(steerInput.message.text);
+            // A supported screen command opens its card in the running turn; omp never sees it.
+            const screen =
+              steerInput.message.attachments.length > 0
+                ? null
+                : parseOmpScreenCommand(steerInput.message.text, hostScreens());
+            const screenCard =
+              screen === null
+                ? null
+                : yield* prepareOmpScreenCard({
+                    attachmentsDir: host.paths.attachmentsDir,
+                    threadId: turn.turnInput.threadId,
+                    screen,
+                    settings: host.settings.get,
+                  }).pipe(Effect.provideService(FileSystem.FileSystem, fileSystem));
+            const compactCommand =
+              screenCard === null ? parseOmpCompactCommand(steerInput.message.text) : null;
             const payload =
-              compactCommand === null
+              compactCommand === null && screenCard === null
                 ? yield* resolvePromptPayload(
                     steerInput.message.text,
                     steerInput.message.attachments,
@@ -4590,6 +4687,8 @@ export const makeOmpAdapterV2 = Effect.fn("makeOmpAdapterV2")(function* (
                     `Omp turn ${steerInput.providerTurnId} is not active`,
                   );
                 }
+                // The card starts no omp work, so an in-flight settle probe stays valid.
+                if (screenCard !== null) return yield* emitScreenCard(turn, screenCard);
                 if (compactCommand !== null) {
                   turn.manualCompactInFlight = true;
                   yield* connection.send(compactRpcRecord(compactCommand));

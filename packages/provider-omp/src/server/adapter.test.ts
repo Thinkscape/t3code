@@ -21,6 +21,8 @@ import {
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Predicate from "effect/Predicate";
 import * as Queue from "effect/Queue";
@@ -30,10 +32,11 @@ import * as Stream from "effect/Stream";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as TestClock from "effect/testing/TestClock";
-import { htmlRenderFromToolItem } from "@t3tools/shared/toolOutput";
+import { htmlRenderFromToolItem, mcpAppFromToolItem } from "@t3tools/shared/toolOutput";
 
 import * as TestProviderHost from "@t3tools/provider-testing/TestProviderHost";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
+import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import type * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
@@ -433,6 +436,198 @@ describe("OmpAdapterV2", () => {
         const second = yield* takeEvent((event) => event.type === "turn.terminal");
         assert.isTrue(second.type === "turn.terminal" && second.status === "completed");
       }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+  it.effect("opens /settings as an omp-ui app card without prompting omp", () =>
+    Effect.gen(function* () {
+      const fake = yield* makeFakeOmp;
+      const { runtime, takeEvent } = yield* openRuntime(fake);
+      // omp writes `ready` before reading stdin, so it precedes every response.
+      yield* fake.emit({ type: "ready", protocolVersion: 1, hostScreens: ["settings", "later"] });
+      const providerThread = yield* runtime.ensureThread({
+        threadId: THREAD_ID,
+        modelSelection: modelSelection("default"),
+        runtimePolicy,
+      });
+      yield* startTurn(runtime, providerThread, "default", [], "  /settings ");
+      const updated = yield* takeEvent(
+        (event) => event.type === "turn_item.updated" && event.turnItem.type === "dynamic_tool",
+      );
+      assert.isTrue(updated.type === "turn_item.updated");
+      if (updated.type !== "turn_item.updated" || updated.turnItem.type !== "dynamic_tool") return;
+      const item = updated.turnItem;
+      assert.equal(item.toolName, "omp-ui.settings");
+      assert.equal(item.status, "completed");
+      assert.equal(item.providerThreadId, providerThread.id);
+      assert.deepInclude(item.input as object, { screen: "settings", contractVersion: 1 });
+      const app = mcpAppFromToolItem(item);
+      assert.isDefined(app);
+      if (app === undefined) return;
+      assert.deepEqual(
+        { server: app.server, tool: app.tool, resourceUri: app.resourceUri },
+        { server: "omp-ui", tool: "settings", resourceUri: "ui://omp-ui/settings" },
+      );
+      assert.isTrue(app.attachmentId.startsWith(`${THREAD_ID}-`));
+      const host = yield* ProviderHost.ProviderHost;
+      const fileSystem = yield* FileSystem.FileSystem;
+      const document = yield* fileSystem.readFileString(
+        `${host.paths.attachmentsDir}/${app.attachmentId}.html`,
+      );
+      assert.include(document, "Content-Security-Policy");
+      const terminal = yield* takeEvent((event) => event.type === "turn.terminal");
+      assert.isTrue(terminal.type === "turn.terminal" && terminal.status === "completed");
+
+      // The next prompt omp receives is the next message: /settings never reached it.
+      yield* startTurn(runtime, providerThread, "default", [], "Hello omp", undefined, 2);
+      const prompt = yield* fake.takeRequest("prompt");
+      assert.equal(prompt["message"], "Hello omp");
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+  it.effect("opens a screen command steered into a running turn as a card in that turn", () =>
+    Effect.gen(function* () {
+      const fake = yield* makeFakeOmp;
+      const { runtime, takeEvent } = yield* openRuntime(fake);
+      yield* fake.emit({ type: "ready", protocolVersion: 1, hostScreens: ["agents"] });
+      const providerThread = yield* runtime.ensureThread({
+        threadId: THREAD_ID,
+        modelSelection: modelSelection("default"),
+        runtimePolicy,
+      });
+      yield* startTurn(runtime, providerThread);
+      const started = yield* takeEvent((event) => event.type === "provider_turn.updated");
+      if (started.type !== "provider_turn.updated") return;
+      yield* fake.takeRequest("prompt");
+      yield* fake.emit({ type: "agent_start" });
+      const steer = (text: string, ordinal: number) =>
+        runtime.steerTurn({
+          threadId: THREAD_ID,
+          runId: RunId.make(`run:${THREAD_ID}:1`),
+          providerThread,
+          providerTurnId: started.providerTurn.id,
+          message: {
+            messageId: `message:${THREAD_ID}:steer:${ordinal}` as never,
+            text,
+            attachments: [],
+            createdBy: "user",
+            creationSource: "web",
+          },
+        });
+      const card = () =>
+        takeEvent(
+          (event) => event.type === "turn_item.updated" && event.turnItem.type === "dynamic_tool",
+        );
+
+      yield* steer("/agents", 1);
+      const first = yield* card();
+      yield* steer(" /agents ", 2);
+      const second = yield* card();
+      for (const updated of [first, second]) {
+        assert.isTrue(
+          updated.type === "turn_item.updated" &&
+            updated.turnItem.type === "dynamic_tool" &&
+            updated.turnItem.toolName === "omp-ui.agents" &&
+            updated.turnItem.providerTurnId === started.providerTurn.id &&
+            mcpAppFromToolItem(updated.turnItem)?.tool === "agents",
+        );
+      }
+      // Each card is its own item.
+      assert.isTrue(
+        first.type === "turn_item.updated" &&
+          second.type === "turn_item.updated" &&
+          first.turnItem.id !== second.turnItem.id,
+      );
+
+      // The next prompt omp receives is the next ordinary steer: no card command reached it.
+      yield* steer("/agents now", 3);
+      const prompt = yield* fake.takeRequest("prompt");
+      assert.equal(prompt["message"], "/agents now");
+      assert.equal(prompt["streamingBehavior"], "steer");
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+  it.effect("sends screen commands with arguments, or to an omp without screens, to omp", () =>
+    Effect.gen(function* () {
+      for (const [hostScreens, text] of [
+        [["settings"], "/settings foo"],
+        [undefined, "/settings"],
+        [["agents"], "/roles"],
+      ] as const) {
+        const fake = yield* makeFakeOmp;
+        const { runtime, takeEvent } = yield* openRuntime(fake);
+        yield* fake.emit({
+          type: "ready",
+          protocolVersion: 1,
+          ...(hostScreens === undefined ? {} : { hostScreens }),
+        });
+        const providerThread = yield* runtime.ensureThread({
+          threadId: THREAD_ID,
+          modelSelection: modelSelection("default"),
+          runtimePolicy,
+        });
+        yield* startTurn(runtime, providerThread, "default", [], text);
+        const prompt = yield* fake.takeRequest("prompt");
+        assert.equal(prompt["message"], text);
+        yield* fake.emit({
+          type: "prompt_result",
+          status: "completed",
+          agentInvoked: false,
+          sessionSettled: true,
+        });
+        yield* takeEvent((event) => event.type === "turn.terminal");
+      }
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+  it.effect("runs omp-ui app tools as omp host commands and reports their failures", () =>
+    Effect.gen(function* () {
+      const panel = { revision: "r1", tabs: [], entries: [] };
+      const fake = yield* makeFakeOmpWith(["apply_settings"], (record) =>
+        record["type"] === "get_settings_panel" ? panel : undefined,
+      );
+      const { runtime } = yield* openRuntime(fake);
+      yield* fake.emit({ type: "ready", protocolVersion: 1, hostScreens: ["settings"] });
+      const providerThread = yield* runtime.ensureThread({
+        threadId: THREAD_ID,
+        modelSelection: modelSelection("default"),
+        runtimePolicy,
+      });
+      const mcpApps = runtime.mcpApps;
+      assert.isDefined(mcpApps);
+      if (mcpApps === undefined) return;
+
+      const read = yield* mcpApps.callTool({
+        providerThread,
+        server: "omp-ui",
+        tool: "settings_get",
+        arguments: { draft: { "display.theme": "dark" } },
+      });
+      const panelRequest = yield* fake.takeRequest("get_settings_panel");
+      assert.deepEqual(panelRequest["draft"], { "display.theme": "dark" });
+      assert.deepEqual(read.structuredContent, panel);
+      assert.notEqual(read.isError, true);
+
+      const apply = yield* mcpApps
+        .callTool({
+          providerThread,
+          server: "omp-ui",
+          tool: "settings_apply",
+          arguments: { revision: "r0", set: { "display.theme": "dark" } },
+        })
+        .pipe(Effect.forkScoped);
+      const applyRequest = yield* fake.takeRequest("apply_settings");
+      assert.equal(applyRequest["revision"], "r0");
+      yield* fake.emit({
+        type: "response",
+        id: applyRequest["id"],
+        command: "apply_settings",
+        success: false,
+        error: "Settings changed elsewhere",
+        code: "stale_revision",
+      });
+      const failed = yield* Fiber.join(apply);
+      assert.isTrue(failed.isError);
+      assert.deepEqual(failed.structuredContent, {
+        code: "stale_revision",
+        message: "Settings changed elsewhere",
+      });
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
   it.effect("ends the run at the agent's yield while its background work keeps running", () =>
     Effect.gen(function* () {

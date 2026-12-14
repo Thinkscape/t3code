@@ -1,6 +1,8 @@
 import { type ServerProviderSkill, type ServerProviderSlashCommand } from "@t3tools/contracts";
 import * as Predicate from "effect/Predicate";
 
+import { OMP_SCREEN_COMMANDS, type OmpScreen } from "./screenTools.ts";
+
 // Native mode arguments must reach the command dispatcher rather than become summary instructions.
 const OMP_COMPACT_SLASH_COMMAND: ServerProviderSlashCommand = {
   name: "compact",
@@ -24,12 +26,49 @@ export function parseOmpCompactCommand(text: string): OmpCompactCommand | null {
   return customInstructions.length === 0 ? {} : { customInstructions };
 }
 
+// omp's RPC mode does not list its terminal-only screen commands; T3 opens them as cards.
+// Descriptions are omp's own (`/roles` is T3's name for omp's model-roles screen).
+const OMP_SCREEN_SLASH_COMMANDS: ReadonlyArray<{
+  readonly screen: OmpScreen;
+  readonly command: ServerProviderSlashCommand;
+}> = [
+  { screen: "settings", command: { name: "settings", description: "Open settings menu" } },
+  { screen: "model-roles", command: { name: "roles", description: "Manage model roles" } },
+  {
+    screen: "agents",
+    command: {
+      name: "agents",
+      description: "Open the agents hub (per-agent model, prewalk, and advisor)",
+    },
+  },
+];
+
+/**
+ * The screen whose card `text` opens: exactly one of `OMP_SCREEN_COMMANDS`, with no arguments,
+ * for a screen the connected omp supports. Anything else reaches omp unchanged.
+ */
+export function parseOmpScreenCommand(
+  text: string,
+  screens: ReadonlySet<OmpScreen>,
+): OmpScreen | null {
+  if (screens.size === 0) return null;
+  const normalized = text.trim().split(/\s+/).join(" ");
+  for (const screen of screens) {
+    if (OMP_SCREEN_COMMANDS[screen] === normalized) return screen;
+  }
+  return null;
+}
+
 export function withOmpBuiltinSlashCommands(
   commands: ReadonlyArray<ServerProviderSlashCommand>,
+  screens: ReadonlySet<OmpScreen> = new Set(),
 ): ReadonlyArray<ServerProviderSlashCommand> {
-  return commands.some((command) => command.name === "compact")
-    ? commands
-    : [OMP_COMPACT_SLASH_COMMAND, ...commands];
+  const names = new Set(commands.map((command) => command.name));
+  const screenCommands = OMP_SCREEN_SLASH_COMMANDS.flatMap(({ screen, command }) =>
+    screens.has(screen) && !names.has(command.name) ? [command] : [],
+  );
+  const withScreens = screenCommands.length === 0 ? commands : [...commands, ...screenCommands];
+  return names.has("compact") ? withScreens : [OMP_COMPACT_SLASH_COMMAND, ...withScreens];
 }
 
 export interface OmpDiscoveredCommands {
