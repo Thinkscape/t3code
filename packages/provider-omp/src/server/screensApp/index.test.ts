@@ -55,6 +55,7 @@ describe("OMP_SCREENS_APP_HTML", () => {
       "ui/notifications/tool-result",
       "ui/notifications/host-context-changed",
       "ui/resource-teardown",
+      "ui/notifications/request-teardown",
     ]) {
       expect(scripts[0]).toContain(JSON.stringify(method));
     }

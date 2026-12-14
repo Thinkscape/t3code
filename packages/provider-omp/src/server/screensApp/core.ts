@@ -354,7 +354,22 @@ function renderHeader() {
           text: fullscreen ? "Exit full screen" : "Open full screen",
         })
       : null,
+    // In full screen the host's own chrome exits; Close only collapses the inline card.
+    fullscreen ? null : h("button", { type: "button", fk: "hdr-close", onclick: onCloseClick, text: "Close" }),
   ]);
+}
+
+/** Asks the host to collapse the card; every T3 client shows "app was closed · Show app" instead. */
+function onCloseClick() {
+  if (shell.screenApi && shell.screenApi.isDirty()) {
+    askConfirm("Close and discard your unsaved changes?", "Discard and close", requestTeardown);
+    return;
+  }
+  requestTeardown();
+}
+
+function requestTeardown() {
+  bridge.notify("ui/notifications/request-teardown", {});
 }
 
 function onReloadClick() {
