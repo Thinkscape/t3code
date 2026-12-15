@@ -349,6 +349,25 @@ describe("OmpAdapterV2", () => {
         yield* fake.takeRequest("prompt");
       }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
+  it.effect("sends the Persistent thinking level to omp", () =>
+    Effect.gen(function* () {
+      const fake = yield* makeFakeOmp;
+      const { runtime } = yield* openRuntime(fake, "openai-codex/gpt-6.3-astra");
+      const selection = {
+        ...modelSelection("openai-codex/gpt-6.3-astra"),
+        options: [{ id: "thinking", value: "persistent" }],
+      };
+      const providerThread = yield* runtime.ensureThread({
+        threadId: THREAD_ID,
+        modelSelection: selection,
+        runtimePolicy,
+      });
+      yield* startTurn(runtime, providerThread, "openai-codex/gpt-6.3-astra", [], "Go", selection);
+      const setThinking = yield* fake.takeRequest("set_thinking_level");
+      assert.equal(setThinking["level"], "persistent");
+      yield* fake.takeRequest("prompt");
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
   it.effect("gives omp the thread id agents read as T3CODE_THREAD_ID", () =>
     Effect.gen(function* () {
       const fake = yield* makeFakeOmp;

@@ -30,6 +30,7 @@ import {
 } from "./lifecycle.ts";
 import {
   isOmpPlanModeSelection,
+  isOmpThinkingLevel,
   OMP_MODE_OPTION_ID,
   OMP_PLAN_MODE,
 } from "./thinkingCapabilities.ts";
@@ -486,8 +487,6 @@ function providerRef(
 ): OrchestrationV2ProviderRef {
   return { driver: OMP_PROVIDER, nativeId, strength };
 }
-
-const OMP_THINKING_LEVELS = new Set(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
 
 interface OmpStreamItemState {
   readonly nativeItemId: string;
@@ -4355,7 +4354,7 @@ export const makeOmpAdapterV2 = Effect.fn("makeOmpAdapterV2")(function* (
         if (
           thinking !== undefined &&
           thinking !== appliedThinking &&
-          OMP_THINKING_LEVELS.has(thinking)
+          isOmpThinkingLevel(thinking)
         ) {
           yield* request({ type: "set_thinking_level", level: thinking });
           appliedThinking = thinking;

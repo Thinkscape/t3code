@@ -9,10 +9,25 @@ import * as Predicate from "effect/Predicate";
 
 import { ompServiceTierDescriptor } from "./serviceTiers.ts";
 
-// OMP declares the model-specific effort vocabulary in thinking.efforts.
-const OMP_THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
+// OMP declares the model-specific effort vocabulary in thinking.efforts. Persistent (omp 19.6+)
+// is long-running reasoning on the Codex models that list it, such as GPT-6.3 Astra.
+const OMP_THINKING_LEVELS = [
+  "off",
+  "minimal",
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "max",
+  "persistent",
+] as const;
+const OMP_PERSISTENT_THINKING_LEVEL = "persistent";
 
 export type OmpThinkingLevel = (typeof OMP_THINKING_LEVELS)[number];
+
+export function isOmpThinkingLevel(value: string): value is OmpThinkingLevel {
+  return OMP_THINKING_LEVELS.some((level) => level === value);
+}
 
 const OMP_THINKING_LEVEL_LABELS: Record<OmpThinkingLevel, string> = {
   off: "Off",
@@ -22,6 +37,7 @@ const OMP_THINKING_LEVEL_LABELS: Record<OmpThinkingLevel, string> = {
   high: "High",
   xhigh: "Extra High",
   max: "Max",
+  persistent: "Persistent",
 };
 
 export const OMP_MODE_OPTION_ID = "mode";
@@ -88,19 +104,22 @@ function clampOmpThinkingLevel(
   availableLevels: ReadonlyArray<OmpThinkingLevel>,
 ): OmpThinkingLevel | undefined {
   if (typeof input !== "string") return undefined;
-  const requestedIndex = OMP_THINKING_LEVELS.findIndex((level) => level === input);
-  if (requestedIndex === -1) return undefined;
   const exact = availableLevels.find((level) => level === input);
   if (exact !== undefined) return exact;
+  // Persistent is the default only where omp is configured with it, never a stand-in for another
+  // level; a configured Persistent the model lacks marks no default.
+  const requestedIndex = OMP_THINKING_LEVELS.findIndex((level) => level === input);
+  if (requestedIndex === -1 || input === OMP_PERSISTENT_THINKING_LEVEL) return undefined;
+  const graded = availableLevels.filter((level) => level !== OMP_PERSISTENT_THINKING_LEVEL);
   for (let index = requestedIndex + 1; index < OMP_THINKING_LEVELS.length; index += 1) {
-    const higher = availableLevels.find((level) => level === OMP_THINKING_LEVELS[index]);
+    const higher = graded.find((level) => level === OMP_THINKING_LEVELS[index]);
     if (higher !== undefined) return higher;
   }
   for (let index = requestedIndex - 1; index >= 0; index -= 1) {
-    const lower = availableLevels.find((level) => level === OMP_THINKING_LEVELS[index]);
+    const lower = graded.find((level) => level === OMP_THINKING_LEVELS[index]);
     if (lower !== undefined) return lower;
   }
-  return availableLevels[0];
+  return undefined;
 }
 
 function supportedOmpThinkingLevelsFromModel(model: unknown): ReadonlyArray<OmpThinkingLevel> {

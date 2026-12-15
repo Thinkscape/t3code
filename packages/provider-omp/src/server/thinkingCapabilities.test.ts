@@ -14,6 +14,32 @@ it("uses OMP thinking.efforts without inventing unsupported levels", () => {
   ]);
 });
 
+it("offers Persistent where omp lists it, never as a fallback default", () => {
+  const thinkingOptions = (efforts: ReadonlyArray<string>, defaultLevel: string) => {
+    const thinking = ompModelCapabilities(
+      { reasoning: true, thinking: { efforts } },
+      defaultLevel,
+    ).optionDescriptors?.find((descriptor) => descriptor.id === "thinking");
+    return thinking?.type === "select" ? thinking.options : [];
+  };
+  const defaultOf = (efforts: ReadonlyArray<string>, defaultLevel: string) =>
+    thinkingOptions(efforts, defaultLevel).find((option) => option.isDefault)?.id;
+  // omp's record for openai-codex/gpt-6.3-astra.
+  const astra = ["low", "medium", "high", "xhigh", "max", "persistent"];
+  expect(thinkingOptions(astra, "high").map((option) => [option.id, option.label])).toEqual([
+    ["low", "Low"],
+    ["medium", "Medium"],
+    ["high", "High"],
+    ["xhigh", "Extra High"],
+    ["max", "Max"],
+    ["persistent", "Persistent"],
+  ]);
+  // A higher configured level the model lacks falls to the nearest ordinary level, not Persistent.
+  expect(defaultOf(["low", "high", "persistent"], "max")).toBe("high");
+  expect(defaultOf(astra, "persistent")).toBe("persistent");
+  expect(defaultOf(["low", "high"], "persistent")).toBeUndefined();
+});
+
 it("offers Plan as a mode on every model, including ones without thinking levels", () => {
   for (const model of [{ reasoning: true, thinking: { efforts: ["low"] } }, { reasoning: false }]) {
     const mode = ompModelCapabilities(model, undefined).optionDescriptors?.find(
