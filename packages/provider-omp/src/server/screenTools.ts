@@ -272,9 +272,9 @@ export function makeOmpScreenMcpApps(input: {
   readonly rpc: OmpScreenRpc;
   readonly screens: ReadonlySet<OmpScreen>;
   readonly html: string;
-}): ProviderAdapter.ProviderAdapterV2McpApps {
+}): ProviderAdapter.ProviderAdapterMcpApps {
   const specs = new Map<string, ScreenToolSpec>();
-  const tools: Array<ProviderAdapter.ProviderAdapterV2McpTool> = [];
+  const tools: Array<ProviderAdapter.ProviderAdapterMcpTool> = [];
   for (const spec of SCREEN_TOOLS) {
     const screen = spec.screens.find((candidate) => input.screens.has(candidate));
     if (screen === undefined) continue;
@@ -307,7 +307,7 @@ export function makeOmpScreenMcpApps(input: {
       if (spec.command === undefined) return { content: [] };
       return yield* input.rpc.request(spec.command, call.arguments).pipe(
         Effect.match({
-          onFailure: (failure): ProviderAdapter.ProviderAdapterV2McpCallToolResult => ({
+          onFailure: (failure): ProviderAdapter.ProviderAdapterMcpCallToolResult => ({
             content: [{ type: "text", text: `${spec.title} failed: ${failure.message}` }],
             structuredContent: {
               code: failure.code ?? "failed",
@@ -316,7 +316,7 @@ export function makeOmpScreenMcpApps(input: {
             },
             isError: true,
           }),
-          onSuccess: (data): ProviderAdapter.ProviderAdapterV2McpCallToolResult => ({
+          onSuccess: (data): ProviderAdapter.ProviderAdapterMcpCallToolResult => ({
             content: [{ type: "text", text: `${spec.title} succeeded.` }],
             structuredContent: data,
           }),

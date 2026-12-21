@@ -68,6 +68,7 @@ const OMP_DEFAULT_MODEL: ServerProviderModel = {
 
 interface OmpDiscovery extends OmpDiscoveredCommands {
   readonly models: ReadonlyArray<ServerProviderModel>;
+  readonly defaultModelCapabilities: ServerProviderModel["capabilities"];
   readonly authenticated: boolean;
   /** Omp's active model when Omp lists no model of its provider, so it cannot start a turn. */
   readonly unavailableActiveModel: { readonly provider: string; readonly id: string } | undefined;
@@ -76,9 +77,10 @@ interface OmpDiscovery extends OmpDiscoveredCommands {
 function ompModelsFromSettings(
   customModels: ReadonlyArray<CustomModelSetting> | undefined,
   discovered: ReadonlyArray<ServerProviderModel> = [],
+  defaultModelCapabilities: ServerProviderModel["capabilities"] = OMP_DEFAULT_MODEL.capabilities,
 ): ReadonlyArray<ServerProviderModel> {
   return providerModelsFromSettings(
-    [OMP_DEFAULT_MODEL, ...discovered],
+    [{ ...OMP_DEFAULT_MODEL, capabilities: defaultModelCapabilities }, ...discovered],
     customModels ?? [],
     BASE_OMP_MODEL_CAPABILITIES,
   );
@@ -174,6 +176,9 @@ const discoverOmpViaRpc = Effect.fn("OmpProviderStatus.discoverOmpViaRpc")(funct
   const activeModelId = recordString(activeModel, "id");
   return {
     models: discoveredModels,
+    defaultModelCapabilities:
+      discoveredModels.find((model) => model.slug === `${activeProvider}/${activeModelId}`)
+        ?.capabilities ?? OMP_DEFAULT_MODEL.capabilities,
     slashCommands: withOmpBuiltinSlashCommands(slashCommands),
     skills,
     authenticated: discoveredModels.length > 0,
@@ -256,7 +261,7 @@ export const buildInitialOmpProviderSnapshot = Effect.fn(
     checkedAt,
     models,
     probe: {
-      installed: true,
+      installed: false,
       version: null,
       status: "warning",
       auth: { status: "unknown" },
@@ -447,7 +452,11 @@ export const checkOmpProviderStatus = Effect.fn("checkOmpProviderStatus")(functi
   }
 
   const discovery = discoveryExit.value.value;
-  const models = ompModelsFromSettings(ompSettings.customModels, discovery.models);
+  const models = ompModelsFromSettings(
+    ompSettings.customModels,
+    discovery.models,
+    discovery.defaultModelCapabilities,
+  );
   const message = !discovery.authenticated
     ? "Omp has no usable models. Run `omp` in a terminal and use /login, or configure an API key in ~/.omp/agent."
     : discovery.unavailableActiveModel === undefined

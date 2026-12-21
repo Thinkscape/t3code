@@ -1,6 +1,6 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Normalization rewrites plain frames outside Effect.
 // Records an omp replay fixture from the real `omp --mode rpc-ui` and writes it only once it replays as
-// OmpReplayFixtures.integration.test.ts does. One case per run: `node scripts/record-omp-rpc-replay-fixture.ts
+// Omp.replay.test.ts does. One case per run: `node scripts/record-omp-rpc-replay-fixture.ts
 // --scenario <fixture|status_discovery> [--verify] [--out <file>] [--scratch <dir>]`; no --scenario lists the cases.
 import { pipe } from "effect/Function";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
@@ -27,20 +27,20 @@ import {
   OMP_RPC_REPLAY_PROTOCOL,
   OmpOrchestratorReplayHarness,
   ompRecordLabel,
-} from "../src/orchestration-v2/Adapters/OmpAdapterV2.testkit.ts";
-import * as OmpAdapterV2Testkit from "../src/orchestration-v2/Adapters/OmpAdapterV2.testkit.ts";
+} from "../src/orchestration-v2/Adapters/OmpAdapter.testkit.ts";
+import * as OmpAdapterTestkit from "../src/orchestration-v2/Adapters/OmpAdapter.testkit.ts";
 import { OMP_PROVIDER } from "@t3tools/provider-omp/server";
 import { OmpSettings } from "@t3tools/provider-omp/settings";
 import { checkOmpProviderStatus, ompResumeCopyPath } from "@t3tools/provider-omp/testing";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
-import { provideDeterministicTestRuntime } from "../src/orchestration-v2/testkit/DeterministicRuntime.ts";
-import { OMP_REPLAY_FIXTURES } from "../src/orchestration-v2/testkit/fixtures/omp/index.ts";
-import { materializeFixtureInput } from "../src/orchestration-v2/testkit/fixtures/shared.ts";
-import { runReplayFixture } from "../src/orchestration-v2/testkit/ProviderReplayFixtures.ts";
+import { provideDeterministicTestRuntime } from "../testkit/DeterministicRuntime.ts";
+import { OMP_REPLAY_FIXTURES } from "../testkit/fixtures/omp/index.ts";
+import { materializeFixtureInput } from "../testkit/fixtures/shared.ts";
+import { runReplayFixture } from "../testkit/ProviderReplayFixtures.ts";
 import {
   enabledInstanceSettings,
   runOrchestratorV2ProviderReplayScenario,
-} from "../src/orchestration-v2/testkit/ProviderReplayHarness.ts";
+} from "../testkit/ProviderReplayHarness.ts";
 import { makeCheckpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
 
 // Keep user skills, rules, context files and extensions out of the recording; the T3 extension
@@ -357,7 +357,7 @@ const makeScratch = Effect.gen(function* () {
   return scratch;
 });
 
-/** Writes the fixture, replays it as the integration test does, and restores the old one on failure. */
+/** Writes the fixture, replays it as Omp.replay.test.ts does, and restores the old one on failure. */
 const writeVerified = Effect.fn("writeVerified")(function* <E, R>(input: {
   readonly outputPath: string;
   readonly scratch: string;
@@ -452,7 +452,7 @@ const recordFixture = Effect.gen(function* () {
         driver: OMP_PROVIDER,
         decodeTranscript: Effect.succeed,
         makeProviderAdapterRegistryLayer: () =>
-          OmpAdapterV2Testkit.layer({
+          OmpAdapterTestkit.layer({
             scenario: fixture.name,
             binaryPath: ompBinary,
             launchArgs,

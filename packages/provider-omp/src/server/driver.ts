@@ -10,9 +10,15 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as ProviderLatestVersions from "@t3tools/provider-core/server/ProviderLatestVersions";
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
+import {
+  makeLazyProviderAdapter,
+  makeLazyProviderTextGeneration,
+} from "@t3tools/provider-core/server/lazyAdapter";
+import { turnScopedSelectionTransition } from "@t3tools/provider-core/server/selectionTransition";
 import { ompUsageReader } from "./usage.ts";
-import { makeOmpTextGeneration } from "./textGeneration.ts";
-import { OmpAdapterV2Driver, type OmpAdapterV2DriverEnv } from "./adapter.ts";
+import type { OmpAdapterDriverEnv } from "./adapter.ts";
+import { OmpProviderCapabilities } from "./capabilities.ts";
+import { isOmpPlanModeSelection } from "./thinkingCapabilities.ts";
 import { ProviderDriverError } from "@t3tools/provider-core/server/errors";
 import {
   buildInitialOmpProviderSnapshot,
@@ -43,7 +49,7 @@ const decodeOmpSettings = Schema.decodeSync(OmpSettings);
 const DRIVER_KIND = ProviderDriverKind.make("omp");
 
 export type OmpDriverEnv =
-  | OmpAdapterV2DriverEnv
+  | OmpAdapterDriverEnv
   | ProviderHost.ProviderHost
   | ChildProcessSpawner.ChildProcessSpawner
   | FileSystem.FileSystem
@@ -114,25 +120,36 @@ export const OmpDriver: ProviderDriver<OmpSettings, OmpDriverEnv, Path.Path> = {
       ),
     );
 
-    const orchestrationAdapter = yield* OmpAdapterV2Driver.create({
+    const orchestrationAdapter = yield* makeLazyProviderAdapter({
       instanceId,
-      displayName,
-      accentColor,
-      environment,
-      enabled,
-      config,
-    }).pipe(
-      Effect.mapError(
-        (cause) =>
-          new ProviderDriverError({
-            driver: DRIVER_KIND,
-            instanceId,
-            detail: "Failed to build Omp orchestration adapter.",
-            cause,
-          }),
+      driver: DRIVER_KIND,
+      getCapabilities: () => Effect.succeed(OmpProviderCapabilities),
+      // omp enters plan mode only at launch, so changing Mode needs a new process.
+      planSelectionTransition: (input) =>
+        Effect.succeed(
+          isOmpPlanModeSelection(input.current) === isOmpPlanModeSelection(input.target)
+            ? turnScopedSelectionTransition()
+            : ({ type: "restart_session" } as const),
+        ),
+      loadModule: () => import("./adapter.ts"),
+      create: ({ OmpAdapterDriver }) =>
+        OmpAdapterDriver.create({
+          instanceId,
+          displayName,
+          accentColor,
+          environment,
+          enabled,
+          config,
+        }),
+    });
+    const textGeneration = yield* makeLazyProviderTextGeneration({
+      driver: DRIVER_KIND,
+      load: Effect.promise(() => import("./textGeneration.ts")).pipe(
+        Effect.flatMap(({ makeOmpTextGeneration }) =>
+          makeOmpTextGeneration(effectiveConfig, processEnv),
+        ),
       ),
-    );
-    const textGeneration = yield* makeOmpTextGeneration(effectiveConfig, processEnv);
+    });
 
     const checkProvider = checkOmpProviderStatus(effectiveConfig, processEnv, cwd).pipe(
       Effect.map(stampIdentity),

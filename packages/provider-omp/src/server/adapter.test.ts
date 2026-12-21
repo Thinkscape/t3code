@@ -42,12 +42,12 @@ import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import type * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import {
-  makeOmpAdapterV2,
+  makeOmpAdapter,
   ompDeviceToolCall,
   ompEditedFileName,
   ompReportedToolCall,
   ompResumeCopyPath,
-  type OmpAdapterV2Options,
+  type OmpAdapterOptions,
 } from "./adapter.ts";
 import { makeOmpRpcConnection, type OmpRpcRecord } from "./rpc.ts";
 import {
@@ -76,7 +76,7 @@ const FAKE_SESSION_FILE = "/fake/.omp/agent/sessions/--workspace--/0001_abc.json
 /** Deliberately outside the valid pid range so a group-kill can never land. */
 const FAKE_PID = 999_999_999;
 
-const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+const runtimePolicy = ProviderAdapter.ProviderAdapterRuntimePolicy.make({
   runtimeMode: "full-access",
   interactionMode: "default",
   cwd: null,
@@ -203,9 +203,9 @@ const makeFakeOmp = makeFakeOmpWith([]);
 type FakeOmp = Effect.Success<typeof makeFakeOmp>;
 const makeAdapter = (
   fake: FakeOmp,
-  continuationRequests?: OmpAdapterV2Options["continuationRequests"],
+  continuationRequests?: OmpAdapterOptions["continuationRequests"],
 ) =>
-  makeOmpAdapterV2({
+  makeOmpAdapter({
     instanceId: OMP_INSTANCE_ID,
     settings: { enabled: true, binaryPath: "omp", launchArgs: "", customModels: [] },
     environment: {},
@@ -217,7 +217,7 @@ const openRuntime = Effect.fnUntraced(function* (
   model = "default",
   threadId = THREAD_ID,
   providerSessionId = SESSION_ID,
-  continuationRequests?: OmpAdapterV2Options["continuationRequests"],
+  continuationRequests?: OmpAdapterOptions["continuationRequests"],
 ) {
   const adapter = yield* makeAdapter(fake, continuationRequests);
   const runtime = yield* adapter.openSession({
@@ -226,12 +226,12 @@ const openRuntime = Effect.fnUntraced(function* (
     modelSelection: modelSelection(model),
     runtimePolicy,
   });
-  const emitted = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
+  const emitted = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterEvent>();
   yield* runtime.events.pipe(
     Stream.runForEach((event) => Queue.offer(emitted, event)),
     Effect.forkScoped,
   );
-  const takeEvent = (predicate: (event: ProviderAdapter.ProviderAdapterV2Event) => boolean) =>
+  const takeEvent = (predicate: (event: ProviderAdapter.ProviderAdapterEvent) => boolean) =>
     Effect.gen(function* () {
       while (true) {
         const event = yield* Queue.take(emitted);
@@ -269,7 +269,7 @@ const makeAppThread = Effect.fnUntraced(function* (model: string, threadId = THR
 });
 
 const startTurn = Effect.fnUntraced(function* (
-  runtime: ProviderAdapter.ProviderAdapterV2SessionRuntime,
+  runtime: ProviderAdapter.ProviderAdapterSessionRuntime,
   providerThread: OrchestrationV2ProviderThread,
   model = "default",
   attachments: ReadonlyArray<ChatAttachment> = [],
@@ -302,7 +302,7 @@ const startTurn = Effect.fnUntraced(function* (
   });
 });
 
-describe("OmpAdapterV2", () => {
+describe("OmpAdapter", () => {
   it.effect(
     "renders command-only output and reapplies the selected model and thinking after native config changes",
     () =>
@@ -898,8 +898,8 @@ describe("OmpAdapterV2", () => {
 
   const takeQuestionCard = (
     takeEvent: (
-      predicate: (event: ProviderAdapter.ProviderAdapterV2Event) => boolean,
-    ) => Effect.Effect<ProviderAdapter.ProviderAdapterV2Event>,
+      predicate: (event: ProviderAdapter.ProviderAdapterEvent) => boolean,
+    ) => Effect.Effect<ProviderAdapter.ProviderAdapterEvent>,
   ) =>
     Effect.gen(function* () {
       const event = yield* takeEvent(
@@ -1459,10 +1459,10 @@ const asyncJobResult = (text: string, state: string, type = "task") => ({
 
 const collectUntilTerminal = Effect.fnUntraced(function* (
   takeEvent: (
-    predicate: (event: ProviderAdapter.ProviderAdapterV2Event) => boolean,
-  ) => Effect.Effect<ProviderAdapter.ProviderAdapterV2Event>,
+    predicate: (event: ProviderAdapter.ProviderAdapterEvent) => boolean,
+  ) => Effect.Effect<ProviderAdapter.ProviderAdapterEvent>,
 ) {
-  const events: Array<ProviderAdapter.ProviderAdapterV2Event> = [];
+  const events: Array<ProviderAdapter.ProviderAdapterEvent> = [];
   yield* takeEvent((event) => {
     events.push(event);
     return event.type === "turn.terminal";
@@ -1470,7 +1470,7 @@ const collectUntilTerminal = Effect.fnUntraced(function* (
   return events;
 });
 
-const turnItemsOf = (events: ReadonlyArray<ProviderAdapter.ProviderAdapterV2Event>) =>
+const turnItemsOf = (events: ReadonlyArray<ProviderAdapter.ProviderAdapterEvent>) =>
   events.flatMap((event) => (event.type === "turn_item.updated" ? [event.turnItem] : []));
 
 /** The final record of every item, in first-seen order. */
@@ -1501,7 +1501,7 @@ const openTurn = Effect.fnUntraced(function* (fake: FakeOmp) {
   return { runtime, takeEvent };
 });
 
-describe("OmpAdapterV2 native subagents", () => {
+describe("OmpAdapter native subagents", () => {
   it.effect("subscribes to subagent session events", () =>
     Effect.gen(function* () {
       const fake = yield* makeFakeOmp;
@@ -1832,8 +1832,8 @@ describe("OmpAdapterV2 native subagents", () => {
         const fake = yield* makeFakeOmp;
         const opened = yield* openTurn(fake);
         // Every event, including those passed over while waiting for a particular one.
-        const events: Array<ProviderAdapter.ProviderAdapterV2Event> = [];
-        const takeEvent = (predicate: (event: ProviderAdapter.ProviderAdapterV2Event) => boolean) =>
+        const events: Array<ProviderAdapter.ProviderAdapterEvent> = [];
+        const takeEvent = (predicate: (event: ProviderAdapter.ProviderAdapterEvent) => boolean) =>
           opened.takeEvent((event) => {
             events.push(event);
             return predicate(event);
@@ -2015,7 +2015,7 @@ const isReportFrame = (frame: OmpRpcRecord) => ompReportedToolCall(frame) !== un
 
 // Frames captured from omp 18.20.0 with T3's extension (`t3-tool-report-*.ndjson`); tool,
 // subagent and report frames only.
-describe("OmpAdapterV2 T3 tool calls the extension reports", () => {
+describe("OmpAdapter T3 tool calls the extension reports", () => {
   it.effect("shows a direct html_render device call as exactly one frame", () =>
     Effect.gen(function* () {
       const fake = yield* makeFakeOmp;
@@ -2074,8 +2074,8 @@ describe("OmpAdapterV2 T3 tool calls the extension reports", () => {
       Effect.gen(function* () {
         const fake = yield* makeFakeOmp;
         const opened = yield* openTurn(fake);
-        const events: Array<ProviderAdapter.ProviderAdapterV2Event> = [];
-        const takeEvent = (predicate: (event: ProviderAdapter.ProviderAdapterV2Event) => boolean) =>
+        const events: Array<ProviderAdapter.ProviderAdapterEvent> = [];
+        const takeEvent = (predicate: (event: ProviderAdapter.ProviderAdapterEvent) => boolean) =>
           opened.takeEvent((event) => {
             events.push(event);
             return predicate(event);
@@ -2155,7 +2155,7 @@ describe("OmpAdapterV2 T3 tool calls the extension reports", () => {
   });
 });
 
-describe("OmpAdapterV2 planning", () => {
+describe("OmpAdapter planning", () => {
   it.effect("projects a recorded todo list and ticks its steps to completed", () =>
     Effect.gen(function* () {
       const fake = yield* makeFakeOmp;
@@ -2220,12 +2220,12 @@ describe("OmpAdapterV2 planning", () => {
         modelSelection: planSelection,
         runtimePolicy,
       });
-      const emitted = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
+      const emitted = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterEvent>();
       yield* runtime.events.pipe(
         Stream.runForEach((event) => Queue.offer(emitted, event)),
         Effect.forkScoped,
       );
-      const takeEvent = (predicate: (event: ProviderAdapter.ProviderAdapterV2Event) => boolean) =>
+      const takeEvent = (predicate: (event: ProviderAdapter.ProviderAdapterEvent) => boolean) =>
         Effect.gen(function* () {
           while (true) {
             const event = yield* Queue.take(emitted);
@@ -2291,7 +2291,7 @@ describe("OmpAdapterV2 planning", () => {
             event.plan.status !== "active",
         );
         // The resolved request follows any selection change the answer causes.
-        let ended: ProviderAdapter.ProviderAdapterV2Event | undefined;
+        let ended: ProviderAdapter.ProviderAdapterEvent | undefined;
         while (true) {
           const event = yield* Queue.take(emitted);
           if (event.type === "thread_model_selection.updated") ended = event;
@@ -2406,10 +2406,10 @@ const openBackgroundJobTurn = Effect.fnUntraced(function* () {
   return { fake, offers, runtime, takeEvent, providerThread, ...backgroundJobFrames() };
 });
 
-const commandStatuses = (events: ReadonlyArray<ProviderAdapter.ProviderAdapterV2Event>) =>
+const commandStatuses = (events: ReadonlyArray<ProviderAdapter.ProviderAdapterEvent>) =>
   turnItemsOf(events).flatMap((item) => (item.type === "command_execution" ? [item.status] : []));
 
-describe("OmpAdapterV2 background work after the agent yields", () => {
+describe("OmpAdapter background work after the agent yields", () => {
   it.effect("completes the run at the yield and continues once when the job wakes omp", () =>
     Effect.gen(function* () {
       const { fake, offers, runtime, takeEvent, providerThread, firstRun, afterYield } =
@@ -2476,7 +2476,7 @@ describe("OmpAdapterV2 background work after the agent yields", () => {
         providerTurnId: terminal.providerTurnId,
         requestRuntimeRestart: true,
       });
-      const stopEvents: Array<ProviderAdapter.ProviderAdapterV2Event> = [];
+      const stopEvents: Array<ProviderAdapter.ProviderAdapterEvent> = [];
       yield* takeEvent((event) => {
         stopEvents.push(event);
         return (
@@ -2492,7 +2492,7 @@ describe("OmpAdapterV2 background work after the agent yields", () => {
 });
 
 const resumeTurn = Effect.fnUntraced(function* (
-  runtime: ProviderAdapter.ProviderAdapterV2SessionRuntime,
+  runtime: ProviderAdapter.ProviderAdapterSessionRuntime,
   providerThread: OrchestrationV2ProviderThread,
   runOrdinal: number,
 ) {
@@ -2514,7 +2514,7 @@ const resumeTurn = Effect.fnUntraced(function* (
   });
 });
 
-describe("OmpAdapterV2 resume", () => {
+describe("OmpAdapter resume", () => {
   it.effect("continues a stopped run with omp's resume and ends at the agent's yield", () =>
     Effect.gen(function* () {
       const fake = yield* makeFakeOmp;
@@ -2561,7 +2561,7 @@ describe("OmpAdapterV2 resume", () => {
   );
 });
 
-describe("OmpAdapterV2 speed", () => {
+describe("OmpAdapter speed", () => {
   const SOL = {
     provider: "openai-codex",
     id: "gpt-6.2-sol",

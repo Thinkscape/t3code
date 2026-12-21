@@ -27,5 +27,5 @@ vp run knip:check
 step "provider-omp tests"
 vp run --filter @t3tools/provider-omp test
 step "omp replay fixtures"
-(cd apps/server && vp test run src/orchestration-v2/testkit/OmpReplayFixtures.integration.test.ts)
+(cd apps/server && vp test run replays/Omp.replay.test.ts)
 step "omp:gates green"

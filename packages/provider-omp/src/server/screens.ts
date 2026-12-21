@@ -234,11 +234,11 @@ export const prepareOmpScreenCard = Effect.fn("OmpScreens.prepareCard")(function
 export function makeOmpSessionScreenApps(input: {
   readonly rpc: OmpScreenRpc;
   readonly screens: () => ReadonlySet<OmpScreen>;
-}): ProviderAdapter.ProviderAdapterV2McpApps {
+}): ProviderAdapter.ProviderAdapterMcpApps {
   let built:
     | {
         readonly screens: ReadonlySet<OmpScreen>;
-        readonly apps: ProviderAdapter.ProviderAdapterV2McpApps;
+        readonly apps: ProviderAdapter.ProviderAdapterMcpApps;
       }
     | undefined;
   const apps = () => {

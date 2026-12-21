@@ -49,6 +49,7 @@ import * as Hash from "effect/Hash";
 import { AgentScope } from "@t3tools/shared/AgentScope";
 import { getModelSelectionStringOptionValue } from "@t3tools/shared/model";
 import { readToolOutputImage } from "@t3tools/shared/toolOutput";
+import { commandDescription } from "@t3tools/shared/toolActivity";
 import * as Predicate from "effect/Predicate";
 import {
   ProviderDriverKind,
@@ -59,7 +60,6 @@ import {
   type OrchestrationV2ExecutionNode,
   type OrchestrationV2PlanArtifact,
   type OrchestrationV2PlanStep,
-  type OrchestrationV2ProviderCapabilities,
   type OrchestrationV2ProviderFailure,
   type OrchestrationV2ProviderRef,
   type OrchestrationV2ProviderRetry,
@@ -158,6 +158,7 @@ import {
 import { materializeOmpScreensExtension, makeOmpScreensTransport } from "./screensExtension.ts";
 import { makeOmpScreensSocket } from "./screensSocket.ts";
 import { OMP_UI_SERVER, stripForeignMcpAppReference } from "./screenTools.ts";
+import { OmpProviderCapabilities } from "./capabilities.ts";
 
 export const OMP_PROVIDER = ProviderDriverKind.make("omp");
 const OMP_DRIVER_KIND = OMP_PROVIDER;
@@ -180,104 +181,7 @@ const OMP_UNSOLICITED_ACTIVITY_ERROR =
 const SETTLE_PROBE_MAX_ATTEMPTS = 3;
 const SETTLE_PROBE_RETRY_DELAY = Duration.millis(100);
 
-const OmpProviderCapabilitiesV2 = {
-  runtimePolicy: { enforcement: "client-boundary" },
-  sessions: {
-    supportsMultipleProviderThreadsPerSession: false,
-    supportsModelSwitchInSession: true,
-    supportsProviderSwitchingViaHandoff: true,
-    // omp's approval mode is a launch flag (`--approval-mode`), so a mode change restarts omp.
-    supportsRuntimeModeSwitchInSession: false,
-    pendingRequestsSurviveRestart: false,
-  },
-  threads: {
-    canCreateEmptyThread: true,
-    canReadThreadSnapshot: true,
-    canRollbackThread: true,
-    canForkThread: true,
-    canForkFromTurn: true,
-    canForkFromSubagentThread: false,
-    exposesNativeThreadId: true,
-  },
-  turns: {
-    exposesNativeTurnId: false,
-    emitsTurnStarted: true,
-    emitsTurnCompleted: true,
-    supportsInterrupt: true,
-    supportsActiveSteering: true,
-    supportsSteeringByInterruptRestart: false,
-    supportsQueuedMessages: true,
-    terminalStatusQuality: "strong",
-  },
-  streaming: {
-    streamsAssistantText: true,
-    streamsReasoning: true,
-    streamsToolOutput: true,
-    streamsPlanText: false,
-    emitsMessageCompleted: true,
-  },
-  tools: {
-    exposesToolItemIds: true,
-    emitsToolStarted: true,
-    emitsToolCompleted: true,
-    emitsToolOutput: true,
-    supportsMcpTools: true,
-    supportsDynamicToolCallbacks: false,
-  },
-  approvals: {
-    supportsCommandApproval: true,
-    supportsFileReadApproval: false,
-    supportsFileChangeApproval: true,
-    supportsApplyPatchApproval: false,
-    approvalsHaveNativeRequestIds: true,
-    approvalCallbacksAreLiveOnly: true,
-    // omp runs subagents headless in yolo mode: the parent's `task` approval covers their calls,
-    // and a call that still needs a prompt fails inside the subagent instead of reaching T3.
-    approvalsCanOriginateFromSubagents: false,
-  },
-  planning: {
-    // Root-agent `todo` calls become T3 todo lists; plan-mode reviews show their plan as a plan card.
-    emitsPlanUpdated: true,
-    emitsTodoList: true,
-    emitsProposedPlan: true,
-    supportsStructuredQuestions: true,
-    planDeltasHaveItemIds: false,
-  },
-  subagents: {
-    supportsSubagents: true,
-    exposesSubagentThreadIds: false,
-    emitsSubagentLifecycle: true,
-    canWaitForSubagents: false,
-    canCloseSubagents: false,
-    canForkSubagentThread: false,
-  },
-  context: {
-    acceptsSystemContext: false,
-    acceptsDeveloperContext: false,
-    acceptsSyntheticUserContext: true,
-    canGenerateSummaries: false,
-    canConsumeHandoffSummaries: true,
-    supportsDeltaHandoff: true,
-    supportsFullThreadHandoff: true,
-    maxRecommendedHandoffChars: null,
-  },
-  checkpointing: {
-    appCanCheckpointFilesystem: true,
-    supportsNestedCheckpointScopes: false,
-    providerCanRollbackConversation: true,
-    // CommandPolicy requires a snapshot for rollback; rollbackThread returns the updated provider thread.
-    providerRollbackReturnsSnapshot: true,
-    providerCanReadConversationSnapshot: true,
-  },
-  identity: {
-    nativeThreadIds: "strong",
-    nativeTurnIds: "weak",
-    nativeItemIds: "strong",
-    nativeRequestIds: "strong",
-  },
-} satisfies OrchestrationV2ProviderCapabilities;
-
-export interface OmpAdapterV2Options {
+export interface OmpAdapterOptions {
   readonly instanceId: ProviderInstanceId;
   readonly settings: OmpSettings;
   readonly environment: NodeJS.ProcessEnv;
@@ -612,7 +516,7 @@ interface OmpSubagentState {
   readonly nativeId: string;
   readonly nativeTaskId: string;
   /** The turn that first reported the subagent; its row and run stay there. */
-  readonly owner: ProviderAdapter.ProviderAdapterV2TurnInput;
+  readonly owner: ProviderAdapter.ProviderAdapterTurnInput;
   readonly ownerProviderTurnId: OrchestrationV2ProviderTurn["id"];
   readonly nodeId: NodeId;
   readonly turnItemOrdinal: number;
@@ -643,7 +547,7 @@ interface OmpSubagentState {
 }
 
 interface ActiveOmpTurn {
-  readonly turnInput: ProviderAdapter.ProviderAdapterV2TurnInput;
+  readonly turnInput: ProviderAdapter.ProviderAdapterTurnInput;
   readonly providerTurn: OrchestrationV2ProviderTurn;
   readonly startedAt: DateTime.Utc;
   readonly itemOrdinals: Map<string, number>;
@@ -749,9 +653,7 @@ interface OmpWake {
   readonly events: Array<OmpRpcRecord>;
 }
 
-export const makeOmpAdapterV2 = Effect.fn("makeOmpAdapterV2")(function* (
-  options: OmpAdapterV2Options,
-) {
+export const makeOmpAdapter = Effect.fn("makeOmpAdapter")(function* (options: OmpAdapterOptions) {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const agentScope = yield* AgentScope;
   const fileSystem = yield* FileSystem.FileSystem;
@@ -767,11 +669,11 @@ export const makeOmpAdapterV2 = Effect.fn("makeOmpAdapterV2")(function* (
       ...(payload === undefined ? {} : { payload }),
     });
 
-  return ProviderAdapter.ProviderAdapterV2.of({
+  return ProviderAdapter.ProviderAdapter.of({
     instanceId: options.instanceId,
     driver: OMP_PROVIDER,
     getCapabilities: Effect.fn("OmpAdapter.getCapabilities")(function () {
-      return Effect.succeed(OmpProviderCapabilitiesV2);
+      return Effect.succeed(OmpProviderCapabilities);
     }),
     planSelectionTransition: Effect.fn("OmpAdapter.planSelectionTransition")(function (input) {
       // omp enters plan mode only at launch, so changing Mode needs a new process.
@@ -781,8 +683,8 @@ export const makeOmpAdapterV2 = Effect.fn("makeOmpAdapterV2")(function* (
           : ({ type: "restart_session" } as const),
       );
     }),
-    openSession: Effect.fn("OmpAdapterV2.openSession")(function* (
-      input: ProviderAdapter.ProviderAdapterV2OpenSessionInput,
+    openSession: Effect.fn("OmpAdapter.openSession")(function* (
+      input: ProviderAdapter.ProviderAdapterOpenSessionInput,
     ) {
       const scope = yield* Effect.scope;
       const cwd = input.runtimePolicy.cwd ?? host.paths.cwd;
@@ -818,7 +720,11 @@ export const makeOmpAdapterV2 = Effect.fn("makeOmpAdapterV2")(function* (
       const launch = buildOmpRpcLaunch({
         launchArgs: resolvedLaunchArgs.args,
         // PortScanner.AGENT_THREAD_ENV, as a literal because this package cannot reach apps/server.
-        environment: { ...options.environment, T3CODE_THREAD_ID: input.threadId },
+        environment: {
+          ...options.environment,
+          ...ProviderAdapter.runtimePolicyEnvironment(input.runtimePolicy),
+          T3CODE_THREAD_ID: input.threadId,
+        },
         mcpSession,
         extensionPath,
         screens: screensTransport,
@@ -874,15 +780,15 @@ export const makeOmpAdapterV2 = Effect.fn("makeOmpAdapterV2")(function* (
         status: "ready",
         cwd,
         model: input.modelSelection.model,
-        capabilities: OmpProviderCapabilitiesV2,
+        capabilities: OmpProviderCapabilities,
         extensionStatuses: [],
         createdAt: now,
         updatedAt: now,
         lastError: null,
       };
       const events = yield* Queue.unbounded<
-        ProviderAdapter.ProviderAdapterV2Event,
-        ProviderAdapter.ProviderAdapterV2Error | Cause.Done
+        ProviderAdapter.ProviderAdapterEvent,
+        ProviderAdapter.ProviderAdapterError | Cause.Done
       >();
       const pendingPrompts = new Map<string, PendingOmpPrompt>();
       const sessionApprovals = new Set<string>();
@@ -983,7 +889,7 @@ export const makeOmpAdapterV2 = Effect.fn("makeOmpAdapterV2")(function* (
           ? { type: "compact" }
           : { type: "compact", customInstructions: command.customInstructions };
 
-      const emit = (event: ProviderAdapter.ProviderAdapterV2Event) =>
+      const emit = (event: ProviderAdapter.ProviderAdapterEvent) =>
         Queue.offer(events, event).pipe(Effect.asVoid);
 
       const updateProviderSession =
@@ -1811,6 +1717,7 @@ export const makeOmpAdapterV2 = Effect.fn("makeOmpAdapterV2")(function* (
               title: toolName,
               type: "command_execution",
               input: recordString(args, "command") ?? "",
+              ...commandDescription(args),
               ...(outputText.length > 0 ? { output: outputText } : {}),
               ...(exitCode === undefined ? {} : { exitCode }),
             },
@@ -1831,6 +1738,7 @@ export const makeOmpAdapterV2 = Effect.fn("makeOmpAdapterV2")(function* (
                 ...shared,
                 title: toolName,
                 type: "file_change",
+                ...(toolName === "edit" ? { operation: "edit" } : {}),
                 fileName,
                 ...(diffStr === undefined ? {} : { diffStr }),
                 ...(newStr === undefined ? {} : { newStr }),
@@ -4152,7 +4060,7 @@ export const makeOmpAdapterV2 = Effect.fn("makeOmpAdapterV2")(function* (
       );
 
       const registerThread = Effect.fnUntraced(function* (
-        threadInput: ProviderAdapter.ProviderAdapterV2EnsureThreadInput,
+        threadInput: ProviderAdapter.ProviderAdapterEnsureThreadInput,
         publish = true,
       ) {
         if (rollbackBarrier !== null)
@@ -4417,7 +4325,7 @@ export const makeOmpAdapterV2 = Effect.fn("makeOmpAdapterV2")(function* (
         return { message, images };
       });
 
-      const runtime: ProviderAdapter.ProviderAdapterV2SessionRuntime = {
+      const runtime: ProviderAdapter.ProviderAdapterSessionRuntime = {
         instanceId: options.instanceId,
         driver: OMP_PROVIDER,
         providerSessionId: input.providerSessionId,
@@ -4695,7 +4603,7 @@ export const makeOmpAdapterV2 = Effect.fn("makeOmpAdapterV2")(function* (
             ),
         ),
         steerTurn: Effect.fn("OmpAdapter.steerTurn")(
-          function* (steerInput: ProviderAdapter.ProviderAdapterV2SteerInput) {
+          function* (steerInput: ProviderAdapter.ProviderAdapterSteerInput) {
             const turn = threadState?.activeTurn ?? null;
             if (turn === null || turn.providerTurn.id !== steerInput.providerTurnId) {
               return yield* protocolError(`Omp turn ${steerInput.providerTurnId} is not active`);
@@ -5454,7 +5362,7 @@ function ompExtensionDisplayName(extensionPath: string | undefined): string {
 
 function ompThreadSnapshot(
   providerThread: OrchestrationV2ProviderThread,
-): ProviderAdapter.ProviderAdapterV2ThreadSnapshot {
+): ProviderAdapter.ProviderAdapterThreadSnapshot {
   return { providerThread, messages: [], runtimeRequests: [] };
 }
 
@@ -5518,19 +5426,19 @@ function ompUiResponse(
   return { cancelled: true };
 }
 
-export type OmpAdapterV2DriverEnv =
+export type OmpAdapterDriverEnv =
   | ChildProcessSpawner.ChildProcessSpawner
   | FileSystem.FileSystem
   | IdAllocator.IdAllocatorV2
   | McpProviderSessions.McpProviderSessions
   | ProviderHost.ProviderHost;
 
-export const OmpAdapterV2Driver: ProviderAdapterDriver<OmpSettings, OmpAdapterV2DriverEnv> = {
-  create: Effect.fn("OmpAdapterV2Driver.create")(
+export const OmpAdapterDriver: ProviderAdapterDriver<OmpSettings, OmpAdapterDriverEnv> = {
+  create: Effect.fn("OmpAdapterDriver.create")(
     function* (input: ProviderAdapterDriverCreateInput<OmpSettings>) {
       const hostEnvironment = yield* HostProcess.Environment;
       const continuationRequests = yield* ProviderContinuationRequests.ProviderContinuationRequests;
-      return yield* makeOmpAdapterV2({
+      return yield* makeOmpAdapter({
         instanceId: input.instanceId,
         settings: { ...input.config, enabled: input.enabled },
         environment: yield* mergeProviderInstanceEnvironment(input.environment, hostEnvironment),

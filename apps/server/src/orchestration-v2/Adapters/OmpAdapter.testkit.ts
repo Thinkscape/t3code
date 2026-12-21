@@ -16,14 +16,15 @@ import * as Schema from "effect/Schema";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
-
+import type { ProviderReplayGate } from "@t3tools/provider-testing/replayGate";
 import * as TestProviderHost from "@t3tools/provider-testing/TestProviderHost";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import { ProviderAdapterDriverCreateError } from "@t3tools/provider-core/server/adapterDriver";
 import * as ProviderAdapterRegistry from "../ProviderAdapterRegistry.ts";
-import type { OrchestratorV2ProviderReplayHarness } from "../testkit/ProviderReplayHarness.ts";
-import { OMP_PROVIDER, OmpAdapterV2Driver, OmpDriver } from "@t3tools/provider-omp/server";
+import type { OrchestratorV2ProviderReplayHarness } from "../../../testkit/ProviderReplayHarness.ts";
+import { OMP_PROVIDER, OmpAdapterDriver } from "@t3tools/provider-omp/server";
+import { OmpDriver } from "@t3tools/provider-omp/server/driver";
 
 export const OMP_RPC_REPLAY_PROTOCOL = "omp.rpc-ui-jsonl";
 export const OMP_REPLAY_ANY = "<any>";
@@ -203,9 +204,12 @@ class OmpReplayController {
     [];
   private readonly processes: Array<OmpReplayProcess> = [];
   private readonly transcript: OmpRpcReplayTranscript;
+  private readonly replayGate: ProviderReplayGate | undefined;
+  private readonly releasedGates = new Set<number>();
 
-  constructor(transcript: OmpRpcReplayTranscript) {
+  constructor(transcript: OmpRpcReplayTranscript, replayGate?: ProviderReplayGate) {
     this.transcript = transcript;
+    this.replayGate = replayGate;
   }
 
   spawn(
@@ -322,6 +326,19 @@ class OmpReplayController {
       if (entry?.type !== "emit_inbound") return emitted;
       const process = this.processes[entryProcess(entry) - 1];
       if (process === undefined) return emitted;
+      const label = entryLabel(entry);
+      if (this.replayGate !== undefined && !this.releasedGates.has(this.cursor)) {
+        const gateIndex = this.cursor;
+        const released = this.replayGate.beforeEmit(label);
+        // Only gated labels are marked reached; the rest emit now.
+        if (label !== undefined && this.replayGate.hasReached(label)) {
+          void released.then(() => {
+            this.releasedGates.add(gateIndex);
+            this.advance();
+          });
+          return emitted;
+        }
+      }
       this.cursor += 1;
       emitted = true;
       if (!process.open) continue;
@@ -383,7 +400,7 @@ export function layer<E, R>(input: {
   readonly environment?: ResolvedProviderInstanceEnvironment;
 }) {
   return ProviderAdapterRegistry.layerFromAdaptersEffect(
-    OmpAdapterV2Driver.create({
+    OmpAdapterDriver.create({
       instanceId: ProviderInstanceId.make(OMP_PROVIDER),
       environment: input.environment ?? [],
       displayName: undefined,
@@ -465,7 +482,7 @@ export const OmpOrchestratorReplayHarness: OrchestratorV2ProviderReplayHarness<
           }),
       ),
     ),
-  makeProviderAdapterRegistryLayer: (transcript) =>
+  makeProviderAdapterRegistryLayer: (transcript, options) =>
     layer({
       scenario: transcript.scenario,
       binaryPath: "omp",
@@ -473,7 +490,10 @@ export const OmpOrchestratorReplayHarness: OrchestratorV2ProviderReplayHarness<
       spawner: Layer.effect(
         ChildProcessSpawner.ChildProcessSpawner,
         Effect.gen(function* () {
-          const controller = new OmpReplayController(yield* materializeStateDir(transcript));
+          const controller = new OmpReplayController(
+            yield* materializeStateDir(transcript),
+            options?.replayGate,
+          );
           yield* Effect.addFinalizer(() => Effect.sync(() => controller.assertComplete()));
           return makeOmpReplaySpawner(controller);
         }),

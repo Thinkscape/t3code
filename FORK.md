@@ -53,9 +53,9 @@ Fork-owned (upstream never touches them):
   extension's sources live in `omp-extension/screens/`, outside `src` so T3's type check skips
   them; `scripts/generate-screens-extension.ts` embeds them in
   `src/server/ompScreensExtension.generated.ts`, which is committed.
-- `apps/server/src/orchestration-v2/Adapters/OmpAdapterV2.testkit.ts`: replay harness.
-- `apps/server/src/orchestration-v2/testkit/OmpReplayFixtures.integration.test.ts` and
-  `apps/server/src/orchestration-v2/testkit/fixtures/omp/**`: the omp replay fixtures. They have
+- `apps/server/src/orchestration-v2/Adapters/OmpAdapter.testkit.ts`: replay harness.
+- `apps/server/replays/Omp.replay.test.ts` and
+  `apps/server/testkit/fixtures/omp/**`: the omp replay fixtures. They have
   their own list (`OMP_REPLAY_FIXTURES`), so upstream's `fixtures/index.ts`, `fixtures/shared.ts`
   and `ProviderReplayFixtures.ts` stay untouched. `simple`, `provider_thread_resume` and
   `turn_interrupt_mid_tool` reuse upstream's inputs.
@@ -114,7 +114,7 @@ push with `git push --force-with-lease origin omp-native`.
   (`generate-screens-extension.ts --check`; after editing the extension, run the generator without
   `--check` and commit both);
 - provider-omp unit tests;
-- the 14 omp replay fixtures (`OmpReplayFixtures.integration.test.ts`).
+- the 14 omp replay fixtures (`replays/Omp.replay.test.ts`).
 
 The pre-commit hook runs `vp staged` (fmt, lint, knip) on each commit.
 
