@@ -5,6 +5,7 @@
  */
 import { ThinkingLevel } from "@oh-my-pi/pi-agent-core";
 import type { Model } from "@oh-my-pi/pi-ai";
+import { authPolicyFor } from "@oh-my-pi/pi-catalog/compat/auth";
 import { getSupportedEfforts } from "@oh-my-pi/pi-catalog/model-thinking";
 import { isValidModelPresetName } from "@oh-my-pi/pi-coding-agent/config/model-presets";
 import { getKnownRoleIds } from "@oh-my-pi/pi-coding-agent/config/model-roles";
@@ -22,7 +23,6 @@ import {
 import type { SettingProvenance, Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import { createModelBrowserSource } from "@oh-my-pi/pi-coding-agent/modes/model-browser-source";
 import { DEFAULT_MODEL_PICKER_LIMIT } from "@oh-my-pi/pi-coding-agent/modes/rpc/rpc-model-picker";
-import { connectedProviderName } from "@oh-my-pi/pi-coding-agent/modes/view-model/chrome/format";
 import {
   buildSessionModelScope,
   MODEL_ROLE_IDS,
@@ -387,10 +387,11 @@ function readModelRoles(host: HostSession): ModelRolesState {
     isDisabled: boolean,
   ): ModelRoleProvider => {
     const discovery = registry.getProviderDiscoveryState(id);
+    const policy = authPolicyFor(id);
     return {
       id,
       // Only a provider with a linked account takes its connected name, as in the hub's sidebar.
-      label: authenticated && !isDisabled ? connectedProviderName(id) : id,
+      label: (authenticated && !isDisabled ? policy?.connectedName : undefined) ?? id,
       status: discovery?.status ?? "catalog",
       ...(discovery?.fetchedAt !== undefined ? { fetchedAt: discovery.fetchedAt } : {}),
       ...(discovery?.error !== undefined ? { error: discovery.error } : {}),
@@ -410,7 +411,7 @@ function readModelRoles(host: HostSession): ModelRolesState {
 
   return {
     revision: modelRolesRevision(settings),
-    storage: cfgModelRoleStorage.get(settings),
+    storage: modelRoleTargetScope(settings),
     roles,
     cycleOrder: [...cfgCycleOrder.get(settings)],
     fallbackChains: cleanFallbackChains(cfgRetryFallbackChains.get(settings)),
