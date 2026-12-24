@@ -1,7 +1,10 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Account ids are hashed synchronously inside a pure mapper.
 import * as NodeCrypto from "node:crypto";
 
-import type { ServerProviderUsageLimits, ServerProviderUsageWindow } from "@t3tools/contracts";
+import type {
+  ServerProviderUsageLimits,
+  ServerProviderUsageWindow,
+} from "@t3tools/contracts/providerUsageLimits";
 import {
   clampPercent,
   makeUnavailableUsageLimits,

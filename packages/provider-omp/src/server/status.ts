@@ -1,8 +1,5 @@
-import {
-  type CustomModelSetting,
-  type ServerProvider,
-  type ServerProviderModel,
-} from "@t3tools/contracts";
+import type { CustomModelSetting } from "@t3tools/contracts/model";
+import type { ServerProvider, ServerProviderModel } from "@t3tools/contracts/server";
 import type { OmpSettings } from "../settings.ts";
 import { causeErrorTag } from "@t3tools/shared/observability";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";

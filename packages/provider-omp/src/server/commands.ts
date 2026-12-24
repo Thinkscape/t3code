@@ -1,4 +1,4 @@
-import { type ServerProviderSkill, type ServerProviderSlashCommand } from "@t3tools/contracts";
+import type { ServerProviderSkill, ServerProviderSlashCommand } from "@t3tools/contracts/server";
 import * as Predicate from "effect/Predicate";
 
 import { OMP_SCREEN_COMMANDS, OMP_SCREENS, type OmpScreen } from "./screenTools.ts";

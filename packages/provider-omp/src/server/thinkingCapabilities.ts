@@ -1,9 +1,9 @@
-import {
-  type ModelCapabilities,
-  type ModelSelection,
-  type ProviderOptionChoice,
-  type ProviderOptionDescriptor,
-} from "@t3tools/contracts";
+import type {
+  ModelCapabilities,
+  ProviderOptionChoice,
+  ProviderOptionDescriptor,
+} from "@t3tools/contracts/model";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { createModelCapabilities, getModelSelectionStringOptionValue } from "@t3tools/shared/model";
 import * as Predicate from "effect/Predicate";
 

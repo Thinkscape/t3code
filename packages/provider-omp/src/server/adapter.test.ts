@@ -7,21 +7,24 @@ import * as NodeNet from "node:net";
 import * as NodePath from "node:path";
 import {
   NodeId,
-  ProviderInstanceId,
   ProviderSessionId,
   RunAttemptId,
   RunId,
   ThreadId,
-  type ChatAttachment,
-  type ModelSelection,
-  type OrchestrationV2AppThread,
-  type OrchestrationV2PlanArtifact,
-  type OrchestrationV2ProviderThread,
-  type OrchestrationV2TurnItem,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type {
+  OrchestrationV2AppThread,
+  OrchestrationV2PlanArtifact,
+  OrchestrationV2ProviderThread,
+  OrchestrationV2TurnItem,
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -278,6 +281,7 @@ const startTurn = Effect.fnUntraced(function* (
   runOrdinal = 1,
   threadId = THREAD_ID,
   continuation = false,
+  onPromptOffer?: ProviderAdapter.ProviderAdapterTurnInput["onPromptOffer"],
 ) {
   const appThread = yield* makeAppThread(model, threadId);
   const runId = RunId.make(`run:${threadId}:${runOrdinal}`);
@@ -299,10 +303,47 @@ const startTurn = Effect.fnUntraced(function* (
     },
     modelSelection: selection ?? modelSelection(model),
     runtimePolicy,
+    ...(onPromptOffer === undefined ? {} : { onPromptOffer }),
   });
 });
 
 describe("OmpAdapter", () => {
+  it.effect("records the prompt offer first and sends no prompt when it cannot be recorded", () =>
+    Effect.gen(function* () {
+      const fake = yield* makeFakeOmp;
+      const { runtime } = yield* openRuntime(fake);
+      const providerThread = yield* runtime.ensureThread({
+        threadId: THREAD_ID,
+        modelSelection: modelSelection("default"),
+        runtimePolicy,
+      });
+      const start = (text: string, onPromptOffer: Effect.Effect<void, never>) =>
+        startTurn(
+          runtime,
+          providerThread,
+          "default",
+          [],
+          text,
+          undefined,
+          1,
+          THREAD_ID,
+          false,
+          onPromptOffer,
+        );
+      const refused = yield* Effect.exit(start("Never sent", Effect.die("offer not recorded")));
+      assert.isTrue(Exit.isFailure(refused));
+
+      let offers = 0;
+      yield* start(
+        "Sent",
+        Effect.sync(() => {
+          offers += 1;
+        }),
+      );
+      assert.equal(offers, 1);
+      assert.equal((yield* fake.takeRequest("prompt"))["message"], "Sent");
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
   it.effect(
     "renders command-only output and reapplies the selected model and thinking after native config changes",
     () =>

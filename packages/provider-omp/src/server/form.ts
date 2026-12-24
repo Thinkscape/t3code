@@ -3,7 +3,7 @@
  * constraints port omp's `pi-tui/html-form` and `rpc-mode.ts`, because omp fails the whole `ask`
  * on an invalid `data` reply.
  */
-import type { OrchestrationV2UserInputQuestion } from "@t3tools/contracts";
+import type { OrchestrationV2UserInputQuestion } from "@t3tools/contracts/orchestrationV2";
 import { parse, type DefaultTreeAdapterTypes } from "parse5";
 
 type DomNode = DefaultTreeAdapterTypes.Node;

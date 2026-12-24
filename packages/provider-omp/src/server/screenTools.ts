@@ -4,7 +4,7 @@
  * extension T3 injects into omp; omp validates the arguments and owns every rule, so this module
  * only routes and shapes results.
  */
-import { ProviderDriverKind } from "@t3tools/contracts";
+import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { MCP_APP_MIME_TYPE, MCP_APP_OUTPUT_KEY } from "@t3tools/shared/mcpApp";
 import * as Effect from "effect/Effect";

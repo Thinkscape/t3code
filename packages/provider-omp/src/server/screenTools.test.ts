@@ -1,5 +1,5 @@
 import { describe, expect, it } from "@effect/vitest";
-import type { OrchestrationV2ProviderThread } from "@t3tools/contracts";
+import type { OrchestrationV2ProviderThread } from "@t3tools/contracts/orchestrationV2";
 import { MCP_APP_MIME_TYPE, MCP_APP_OUTPUT_KEY } from "@t3tools/shared/mcpApp";
 import { compactDynamicToolOutput } from "@t3tools/shared/toolOutput";
 import * as Effect from "effect/Effect";

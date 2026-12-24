@@ -3,7 +3,7 @@ import type {
   ProviderApprovalFullAccessOverride,
   ProviderApprovalOption,
   RuntimeMode,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/providerPolicy";
 
 import { OMP_APPROVAL_FEEDBACK_REQUEST_PREFIX } from "./mcpExtensionSource.ts";
 

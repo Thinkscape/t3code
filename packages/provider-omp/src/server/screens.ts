@@ -1,7 +1,7 @@
 // oxlint-disable effecttsgo/node-builtin-import -- attachment ids are synchronous randomUUID helpers, as in apps/server/src/attachmentStore.ts
 import * as NodeCrypto from "node:crypto";
 import * as NodePath from "node:path";
-import type { ServerSettings, ServerSettingsError } from "@t3tools/contracts";
+import type { ServerSettings, ServerSettingsError } from "@t3tools/contracts/settings";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import {

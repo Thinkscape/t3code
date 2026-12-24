@@ -1,4 +1,4 @@
-import type { OrchestrationV2PlanStep } from "@t3tools/contracts";
+import type { OrchestrationV2PlanStep } from "@t3tools/contracts/orchestrationV2";
 
 import { ompRecordField as recordField, ompRecordString as recordString } from "./rpc.ts";
 

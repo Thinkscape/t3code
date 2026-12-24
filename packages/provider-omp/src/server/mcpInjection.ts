@@ -1,5 +1,5 @@
 import { tokenizeCliArgs } from "@t3tools/shared/cliArgs";
-import type { RuntimeMode } from "@t3tools/contracts";
+import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 

@@ -1,4 +1,5 @@
-import { ProviderInstanceId, type ModelSelection } from "@t3tools/contracts";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 
 /** omp fixtures record on its cheapest Anthropic model. */
 export const OMP_MODEL_SELECTION = {

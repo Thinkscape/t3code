@@ -1,6 +1,6 @@
 // The fork's omp replay fixtures, kept apart from upstream's ORCHESTRATOR_REPLAY_FIXTURES so
 // catching up with upstream never conflicts on them. Shared scenarios reuse upstream's inputs.
-import { ProviderDriverKind } from "@t3tools/contracts";
+import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 
 import { providerThreadResumeInput } from "../provider_thread_resume/input.ts";
 import type { OrchestratorReplayFixture, ProviderOrchestratorReplayVariant } from "../shared.ts";
