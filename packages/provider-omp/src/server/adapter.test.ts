@@ -478,6 +478,46 @@ describe("OmpAdapter", () => {
         assert.isTrue(second.type === "turn.terminal" && second.status === "completed");
       }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
+  it.effect("projects a result-less shake auto-compaction as completed", () =>
+    Effect.gen(function* () {
+      const fake = yield* makeFakeOmp;
+      const { runtime, takeEvent } = yield* openRuntime(fake);
+      const providerThread = yield* runtime.ensureThread({
+        threadId: THREAD_ID,
+        modelSelection: modelSelection("default"),
+        runtimePolicy,
+      });
+      yield* startTurn(runtime, providerThread);
+      yield* fake.takeRequest("prompt");
+      yield* fake.emit({ type: "auto_compaction_start", reason: "idle", action: "shake" });
+      yield* takeEvent(
+        (event) =>
+          event.type === "turn_item.updated" &&
+          event.turnItem.type === "compaction" &&
+          event.turnItem.status === "running",
+      );
+      yield* fake.emit({
+        type: "auto_compaction_end",
+        action: "shake",
+        aborted: false,
+        willRetry: false,
+        skipped: false,
+      });
+      const completed = yield* takeEvent(
+        (event) =>
+          event.type === "turn_item.updated" &&
+          event.turnItem.type === "compaction" &&
+          event.turnItem.status === "completed",
+      );
+      assert.isTrue(
+        completed.type === "turn_item.updated" &&
+          completed.turnItem.type === "compaction" &&
+          completed.turnItem.status === "completed" &&
+          completed.turnItem.title === "Context compacted" &&
+          completed.turnItem.summary === undefined,
+      );
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
   it.effect("opens /settings as an omp-ui app card without prompting omp", () =>
     Effect.gen(function* () {
       const fake = yield* makeFakeOmp;

@@ -3588,14 +3588,22 @@ export const makeOmpAdapter = Effect.fn("makeOmpAdapter")(function* (options: Om
                 }
                 return;
               }
-              const errorMessage =
-                recordString(event, "errorMessage") ?? "Omp context compaction failed.";
-              // A skipped compaction ("Already compacted") found nothing to do; it did not fail.
+              const action = recordString(event, "action");
+              const errorMessage = recordString(event, "errorMessage");
+              // Shake and Spotlight trim locally without producing a CompactionResult. Their
+              // successful result-less end events are already represented by the emitted shake delta.
+              const completed =
+                event["skipped"] === true ||
+                (errorMessage === undefined && (action === "shake" || action === "spotlight"));
+              const status = completed ? "completed" : "failed";
+              const summary =
+                errorMessage ?? (completed ? undefined : "Omp context compaction failed.");
+              if (completed && event["willRetry"] === true) turn.failure = null;
               yield* emitCompaction(
                 turn,
                 compaction,
-                event["skipped"] === true ? "completed" : "failed",
-                { summary: errorMessage.slice(0, 1_000) },
+                status,
+                summary === undefined ? {} : { summary: summary.slice(0, 1_000) },
               );
               if (
                 (turn.settleWhenIdle || !turn.sawAgentActivity) &&
