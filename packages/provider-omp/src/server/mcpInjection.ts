@@ -350,6 +350,26 @@ export const writeOmpUserMcpServers = Effect.fn("writeOmpUserMcpServers")(functi
   return path;
 });
 
+/**
+ * Writes an omp config overlay that hides the skills switched off in T3, for as long as the scope
+ * lasts, and returns the file. omp adds an overlay's `disabledExtensions` to the user's own, and
+ * subagents share it. Undefined when T3 hides none.
+ */
+export const writeOmpDisabledSkills = Effect.fn("writeOmpDisabledSkills")(function* (
+  disabledSkills: ReadonlyArray<string>,
+) {
+  if (disabledSkills.length === 0) return undefined;
+  const fs = yield* FileSystem.FileSystem;
+  const dir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-omp-config-" });
+  const path = `${dir}/skills.yml`;
+  // JSON is valid YAML, and quotes any skill name.
+  yield* fs.writeFileString(
+    path,
+    yield* encodeJson({ disabledExtensions: disabledSkills.map((name) => `skill:${name}`) }),
+  );
+  return path;
+});
+
 export function buildOmpRpcLaunch(input: {
   readonly launchArgs: ReadonlyArray<string>;
   readonly environment: NodeJS.ProcessEnv;
@@ -357,6 +377,8 @@ export function buildOmpRpcLaunch(input: {
   readonly extensionPath: string | undefined;
   /** From `writeOmpUserMcpServers`; ignored without the extension, which reads it. */
   readonly userMcpPath?: string | undefined;
+  /** From `writeOmpDisabledSkills`. */
+  readonly disabledSkillsPath?: string | undefined;
   /** The screens extension and its socket; ignored with `disableExtensions`. */
   readonly screens?: OmpScreensTransport | undefined;
   readonly sessionPath?: string | undefined;
@@ -393,6 +415,7 @@ export function buildOmpRpcLaunch(input: {
         ? ["--resume", input.sessionPath]
         : []),
     ...launchArgs,
+    ...(input.disabledSkillsPath === undefined ? [] : ["--config", input.disabledSkillsPath]),
     "--no-title",
     "--no-lsp",
     ...(planExecutionModel === undefined

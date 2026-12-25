@@ -116,8 +116,8 @@ supported yet.
 ## Skills
 
 `"disabledSkills": ["grill-me"]` hides those skills from agents on the environment. Use each skill's
-exact name. Only Claude, Codex, OpenCode and GitHub Copilot apply it; other agents have no way to hide one skill, so they
-can still use it.
+exact name. Only Claude, Codex, OMP, OpenCode and GitHub Copilot apply it; other agents have no way to hide one skill,
+so they can still use it.
 
 ## Per project
 

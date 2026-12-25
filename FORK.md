@@ -121,7 +121,7 @@ The pre-commit hook runs `vp staged` (fmt, lint, knip) on each commit.
 `T3_OMP_BIN=<omp> vp run omp:live` (`scripts/omp-live.sh`) is the one check that needs a real omp:
 it launches that binary with the materialized screens extension, a scratch `PI_CODING_AGENT_DIR`
 and a scratch project, and runs every screen command over the socket. It then launches it with the
-bridge extension and checks that T3's MCP servers join omp's. It fails, rather than
+bridge extension and checks that T3's MCP servers join omp's and that disabled skills are hidden. It fails, rather than
 skips, without `T3_OMP_BIN`. Run it against every new omp before the lab's pin moves; the screens
 extension reaches into omp internals that no release promises to keep.
 
@@ -206,6 +206,9 @@ approval tiers, and T3 needs no MCP client of its own for them.
   renames either, the servers are reported as failed and the session keeps working; `omp:live` fails.
 - omp holds the first turn 1.5 seconds for MCP; the bridge's `input` handler holds it until T3's
   servers have connected or failed, at most 10 seconds.
+
+Skills switched off in T3 (`disabledSkills`) go to omp in a `--config` overlay
+(`writeOmpDisabledSkills`) as `disabledExtensions: ["skill:<name>"]`, which omp adds to the user's own.
 
 ### omp's screens as MCP App cards
 

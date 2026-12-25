@@ -129,6 +129,7 @@ import {
   buildOmpRpcLaunch,
   materializeOmpT3McpExtension,
   resolveOmpLaunchArgs,
+  writeOmpDisabledSkills,
   writeOmpUserMcpServers,
 } from "./mcpInjection.ts";
 import {
@@ -739,6 +740,9 @@ export const makeOmpAdapter = Effect.fn("makeOmpAdapter")(function* (options: Om
       const userMcpPath = yield* provideCacheFs(
         writeOmpUserMcpServers(ompMcpSession?.tools, input.threadId),
       );
+      const disabledSkillsPath = yield* provideCacheFs(
+        writeOmpDisabledSkills(mcpSession?.tools?.disabledSkills ?? []),
+      );
       const userMcpServers = (mcpSession?.tools?.servers ?? []).map((server) => server.name);
       const launch = buildOmpRpcLaunch({
         launchArgs: resolvedLaunchArgs.args,
@@ -746,6 +750,7 @@ export const makeOmpAdapter = Effect.fn("makeOmpAdapter")(function* (options: Om
         mcpSession,
         extensionPath,
         userMcpPath,
+        disabledSkillsPath,
         screens: screensTransport,
         runtimeMode: input.runtimePolicy.runtimeMode,
         ...(isOmpPlanModeSelection(input.modelSelection)

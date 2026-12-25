@@ -283,7 +283,11 @@ interface Omp {
 
 const running: Omp[] = [];
 
-function startOmp(extraEnv: Record<string, string>, extension = extensionEntry): Omp {
+function startOmp(
+  extraEnv: Record<string, string>,
+  extension = extensionEntry,
+  extraArgs: ReadonlyArray<string> = [],
+): Omp {
   // A minimal environment: no provider keys leak in, and the user's home (where omp syncs its browser relay) stays
   // untouched.
   const env: Record<string, string> = {
@@ -295,7 +299,7 @@ function startOmp(extraEnv: Record<string, string>, extension = extensionEntry):
   };
   const child = NodeChildProcess.spawn(
     ompBin!,
-    ["--mode", "rpc-ui", "--no-session", "--extension", extension],
+    ["--mode", "rpc-ui", "--no-session", ...extraArgs, "--extension", extension],
     { cwd: dirs.project, env, stdio: ["pipe", "pipe", "pipe"] },
   );
   const lines: string[] = [];
@@ -529,6 +533,43 @@ async function userMcpServers(): Promise<void> {
   }
   await omp.stop();
   NodeFS.rmSync(ompMcpFile);
+}
+
+/** The config overlay `writeOmpDisabledSkills` writes hides skills on top of the user's own overlay. */
+async function disabledSkills(): Promise<void> {
+  begin("skills switched off in T3 are hidden, next to the ones the user's config hides");
+  const skillsDir = NodePath.join(dirs.agent, "skills");
+  for (const name of ["live-kept", "live-off-t3", "live-off-user"]) {
+    NodeFS.mkdirSync(NodePath.join(skillsDir, name), { recursive: true });
+    NodeFS.writeFileSync(
+      NodePath.join(skillsDir, name, "SKILL.md"),
+      `---\nname: ${name}\ndescription: Use for ${name}.\n---\n${name}\n`,
+    );
+  }
+  const overlay = (file: string, skill: string): string[] => {
+    const path = NodePath.join(scratch, file);
+    NodeFS.writeFileSync(path, JSON.stringify({ disabledExtensions: [`skill:${skill}`] }));
+    return ["--config", path];
+  };
+  const omp = startOmp({}, bridgeEntry, [
+    ...overlay("user.yml", "live-off-user"),
+    ...overlay("t3.yml", "live-off-t3"),
+  ]);
+  await omp.waitFor((line) => line.includes('"type":"ready"'), STARTUP_TIMEOUT_MS, "ready frame");
+  const commands = JSON.stringify((await omp.rpc({ type: "get_available_commands" })).data);
+  modelRequests.length = 0;
+  await omp.rpc({ type: "prompt", message: "hello" });
+  await omp.waitFor((line) => line.includes('"type":"agent_end"'), REQUEST_TIMEOUT_MS, "agent_end");
+  for (const [where, text] of [
+    ["commands", commands],
+    ["the first turn", modelRequests.join("\n")],
+  ] as const) {
+    NodeAssert.ok(text.includes("live-kept"), `${where}: other skills stay`);
+    NodeAssert.ok(!text.includes("live-off-t3"), `${where}: T3's skill is hidden`);
+    NodeAssert.ok(!text.includes("live-off-user"), `${where}: the user's skill is hidden`);
+  }
+  await omp.stop();
+  NodeFS.rmSync(skillsDir, { recursive: true });
 }
 
 async function main(): Promise<void> {
@@ -903,6 +944,7 @@ let exitCode = 0;
 try {
   await main();
   await userMcpServers();
+  await disabledSkills();
   console.log("\nomp:live green");
 } catch (error) {
   exitCode = 1;
