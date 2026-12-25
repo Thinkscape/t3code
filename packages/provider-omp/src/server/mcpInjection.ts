@@ -1,9 +1,15 @@
 import { tokenizeCliArgs } from "@t3tools/shared/cliArgs";
+import { mcpServerVariableRecord, type ResolvedMcpServer } from "@t3tools/contracts/agentTools";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Schema from "effect/Schema";
 
-import type { McpProviderSessionConfig } from "@t3tools/provider-core/server/mcpSession";
+import type {
+  McpProviderSessionConfig,
+  McpProviderSessionTools,
+} from "@t3tools/provider-core/server/mcpSession";
 import {
   OMP_T3_MCP_EXTENSION_FILENAME,
   OMP_T3_MCP_EXTENSION_SOURCE,
@@ -11,6 +17,7 @@ import {
   T3_MCP_URL_ENV,
   T3_OMP_PLAN_REVIEW_ENV,
   T3_OMP_MCP_EXTENSION_PATH_ENV,
+  T3_OMP_USER_MCP_PATH_ENV,
 } from "./mcpExtensionSource.ts";
 import {
   T3_OMP_SCREENS_SOCKET_ENV,
@@ -277,11 +284,79 @@ export const materializeOmpT3McpExtension = Effect.fn("materializeOmpT3McpExtens
   return dest;
 });
 
+/**
+ * A server in omp's own config shape. The policies keep omp from reading a value as a
+ * `!command` or a variable's name: T3 has already resolved it.
+ */
+export function ompMcpServerConfig({ transport }: ResolvedMcpServer, threadId: ThreadId) {
+  if (transport.type === "stdio") {
+    return {
+      type: "stdio",
+      command: transport.command,
+      args: transport.args,
+      env: {
+        ...mcpServerVariableRecord(transport.env),
+        // PortScanner.AGENT_THREAD_ENV and AGENT_MCP_SERVER_ENV. omp's daemon shares a process
+        // between sessions with equal variables, so the thread also keeps this one its own.
+        T3CODE_THREAD_ID: threadId,
+        T3CODE_MCP_SERVER: "1",
+      },
+      envPolicy: "literal",
+    } as const;
+  }
+  const { oauth } = transport;
+  return {
+    type: "http",
+    url: transport.url,
+    headers: mcpServerVariableRecord(transport.headers),
+    headerPolicy: "origin-locked",
+    ...(oauth === undefined
+      ? {}
+      : {
+          oauth: {
+            clientId: oauth.clientId,
+            ...(oauth.clientSecret === undefined ? {} : { clientSecret: oauth.clientSecret.value }),
+          },
+        }),
+  } as const;
+}
+
+const encodeJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
+
+/**
+ * Writes the thread's MCP servers for the extension to a private directory that lasts as long as
+ * the scope, and returns the file. Undefined when T3 adds no server and switches none off.
+ */
+export const writeOmpUserMcpServers = Effect.fn("writeOmpUserMcpServers")(function* (
+  tools: McpProviderSessionTools | undefined,
+  threadId: ThreadId,
+) {
+  const servers = tools?.servers ?? [];
+  const disabled = tools?.disabledAgentMcpServers ?? [];
+  if (servers.length === 0 && disabled.length === 0) return undefined;
+  const fs = yield* FileSystem.FileSystem;
+  const dir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-omp-mcp-" });
+  const path = `${dir}/servers.json`;
+  yield* fs.writeFileString(
+    path,
+    yield* encodeJson({
+      servers: Object.fromEntries(
+        servers.map((server) => [server.name, ompMcpServerConfig(server, threadId)]),
+      ),
+      disabled,
+    }),
+    { mode: 0o600 },
+  );
+  return path;
+});
+
 export function buildOmpRpcLaunch(input: {
   readonly launchArgs: ReadonlyArray<string>;
   readonly environment: NodeJS.ProcessEnv;
   readonly mcpSession: McpProviderSessionConfig | undefined;
   readonly extensionPath: string | undefined;
+  /** From `writeOmpUserMcpServers`; ignored without the extension, which reads it. */
+  readonly userMcpPath?: string | undefined;
   /** The screens extension and its socket; ignored with `disableExtensions`. */
   readonly screens?: OmpScreensTransport | undefined;
   readonly sessionPath?: string | undefined;
@@ -345,6 +420,7 @@ export function buildOmpRpcLaunch(input: {
   delete environment[T3_MCP_URL_ENV];
   delete environment[T3_MCP_BEARER_ENV];
   delete environment[T3_OMP_MCP_EXTENSION_PATH_ENV];
+  delete environment[T3_OMP_USER_MCP_PATH_ENV];
   delete environment[T3_OMP_PLAN_REVIEW_ENV];
   // So is the screens socket: an inherited one belongs to another omp process.
   delete environment[T3_OMP_SCREENS_SOCKET_ENV];
@@ -356,6 +432,9 @@ export function buildOmpRpcLaunch(input: {
       ...environment,
       ...(hasT3Extension && input.extensionPath !== undefined
         ? { [T3_OMP_MCP_EXTENSION_PATH_ENV]: input.extensionPath }
+        : {}),
+      ...(hasT3Extension && input.userMcpPath !== undefined
+        ? { [T3_OMP_USER_MCP_PATH_ENV]: input.userMcpPath }
         : {}),
       ...(planExecutionModel === undefined ? {} : { [T3_OMP_PLAN_REVIEW_ENV]: "1" }),
       ...(screens === undefined

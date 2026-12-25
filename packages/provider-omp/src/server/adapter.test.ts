@@ -6,6 +6,7 @@ import * as NodeFS from "node:fs";
 import * as NodeNet from "node:net";
 import * as NodePath from "node:path";
 import {
+  EnvironmentId,
   NodeId,
   ProviderSessionId,
   RunAttemptId,
@@ -28,6 +29,7 @@ import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
@@ -55,10 +57,12 @@ import {
 import { makeOmpRpcConnection, type OmpRpcRecord } from "./rpc.ts";
 import {
   OMP_APPROVAL_FEEDBACK_REQUEST_PREFIX,
+  OMP_MCP_STARTUP_WIDGET,
   OMP_PLAN_APPROVE_OPTION,
   OMP_PLAN_REFINE_OPTION,
   OMP_PLAN_REVIEW_PROMPT,
   OMP_T3_TOOL_RESULT_WIDGET,
+  T3_OMP_USER_MCP_PATH_ENV,
 } from "./mcpExtensionSource.ts";
 import { OMP_SCREENS_WIDGET } from "./screens.ts";
 import { T3_OMP_SCREENS_SOCKET_ENV, T3_OMP_SCREENS_TOKEN_ENV } from "./screensExtension.ts";
@@ -415,6 +419,109 @@ describe("OmpAdapter", () => {
       yield* openRuntime(fake);
       assert.equal(fake.lastEnv().T3CODE_THREAD_ID, THREAD_ID);
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+  it.effect("hands omp the thread's MCP servers and reports the ones that fail to start", () =>
+    Effect.gen(function* () {
+      const fake = yield* makeFakeOmp;
+      const sessions = yield* McpProviderSessions.McpProviderSessions;
+      const fileSystem = yield* FileSystem.FileSystem;
+      yield* sessions.set({
+        environmentId: EnvironmentId.make("environment-omp-test"),
+        threadId: THREAD_ID,
+        providerSessionId: "mcp-credential",
+        providerInstanceId: OMP_INSTANCE_ID,
+        endpoint: "http://127.0.0.1:3773/mcp",
+        authorizationHeader: "Bearer session",
+        browserToolsAvailable: false,
+        tools: {
+          servers: [
+            {
+              name: "local",
+              transport: { type: "stdio", command: "local-mcp", args: [], env: [] },
+            },
+            { name: "notes", transport: { type: "http", url: "https://notes.test", headers: [] } },
+          ],
+          disabledSkills: [],
+          disabledAgentMcpServers: ["theirs"],
+          fingerprint: "fixture",
+        },
+        // Stands in for T3 starting command servers itself.
+        relayCommands: (session, host) =>
+          Effect.succeed({
+            ...session,
+            tools: {
+              ...session.tools!,
+              servers: session.tools!.servers.map((server) =>
+                server.transport.type === "stdio"
+                  ? {
+                      name: server.name,
+                      transport: {
+                        type: "http" as const,
+                        url: `http://relay.test/${host.agent}`,
+                        headers: [],
+                      },
+                    }
+                  : server,
+              ),
+            },
+          }),
+      });
+      const path = yield* Effect.scoped(
+        Effect.gen(function* () {
+          const { runtime } = yield* openRuntime(fake);
+          const file = String(fake.lastEnv()[T3_OMP_USER_MCP_PATH_ENV]);
+          const written = decodeJsonLine(yield* fileSystem.readFileString(file)) as {
+            servers: Record<string, { url: string }>;
+            disabled: ReadonlyArray<string>;
+          };
+          assert.equal(written.servers["local"]?.url, "http://relay.test/omp");
+          assert.equal(written.servers["notes"]?.url, "https://notes.test");
+          assert.deepEqual(written.disabled, ["theirs"]);
+          assert.equal((yield* fileSystem.stat(file)).mode & 0o077, 0);
+
+          // omp connects its servers before T3 has registered the thread.
+          yield* fake.emit({
+            type: "extension_ui_request",
+            id: "mcp-startup",
+            method: "setWidget",
+            widgetKey: OMP_MCP_STARTUP_WIDGET,
+            widgetLines: [
+              JSON.stringify({
+                servers: [
+                  { name: "local", status: "connected", needsAuth: false },
+                  { name: "notes", status: "failed", needsAuth: true },
+                  { name: "own", status: "failed", needsAuth: true },
+                ],
+              }),
+            ],
+          });
+          const providerThread = yield* runtime.ensureThread({
+            threadId: THREAD_ID,
+            modelSelection: modelSelection("default"),
+            runtimePolicy,
+          });
+          const failures = yield* sessions.startupFailureChanges.pipe(
+            Stream.filter((rows) => rows.length === 2),
+            Stream.runHead,
+            Effect.map(Option.getOrThrow),
+          );
+          assert.deepEqual(
+            failures.map(({ name, definedBy, signIn }) => ({ name, definedBy, signIn })),
+            [
+              {
+                name: "notes",
+                definedBy: "settings",
+                signIn: { threadId: THREAD_ID, providerThreadId: providerThread.id },
+              },
+              // T3 can't sign in to a server of omp's own config.
+              { name: "own", definedBy: "agent", signIn: undefined },
+            ],
+          );
+          return file;
+        }),
+      );
+      assert.isFalse(yield* fileSystem.exists(path));
+    }).pipe(Effect.provide(layerTest)),
   );
   it.effect("sends native compaction modes as unchanged prompt commands", () =>
     Effect.gen(function* () {

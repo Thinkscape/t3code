@@ -13,6 +13,12 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeReadline from "node:readline";
 
+import {
+  OMP_MCP_STARTUP_WIDGET,
+  OMP_T3_MCP_EXTENSION_FILENAME,
+  OMP_T3_MCP_EXTENSION_SOURCE,
+  T3_OMP_USER_MCP_PATH_ENV,
+} from "../src/server/mcpExtensionSource.ts";
 import { OMP_SCREENS_EXTENSION_FILES } from "../src/server/ompScreensExtension.generated.ts";
 
 const WIDGET_KEY = "t3-code:screens";
@@ -92,6 +98,8 @@ for (const [name, source] of Object.entries(OMP_SCREENS_EXTENSION_FILES)) {
   NodeFS.writeFileSync(file, source);
 }
 const extensionEntry = NodePath.join(dirs.ext, "index.ts");
+const bridgeEntry = NodePath.join(scratch, OMP_T3_MCP_EXTENSION_FILENAME);
+NodeFS.writeFileSync(bridgeEntry, OMP_T3_MCP_EXTENSION_SOURCE);
 // Its own repository, so the advisor's project scope is this directory, never an enclosing checkout.
 NodeChildProcess.execFileSync("git", ["init", "-q", dirs.project], {
   env: { PATH: process.env.PATH, HOME: dirs.home },
@@ -115,6 +123,9 @@ const specFor = (body: string): JsonObject =>
         systemPrompt: "You are a log summarizer. Read the log and report the errors first.",
       };
 
+/** The tools each chat request offered the model, as raw request bodies. */
+const modelRequests: string[] = [];
+
 const fakeModel = NodeHttp.createServer((request, response) => {
   let body = "";
   request.on("data", (chunk) => {
@@ -125,6 +136,7 @@ const fakeModel = NodeHttp.createServer((request, response) => {
       response.writeHead(404).end();
       return;
     }
+    modelRequests.push(body);
     const content = JSON.stringify(specFor(body));
     const usage = { prompt_tokens: 10, completion_tokens: 10, total_tokens: 20 };
     const parsed: unknown = JSON.parse(body);
@@ -184,6 +196,73 @@ NodeFS.writeFileSync(
   ].join("\n"),
 );
 
+// ─── MCP servers ────────────────────────────────────────────────────────────
+
+/** Slower than the 1.5 seconds omp holds a session's first turn for its MCP servers. */
+const SLOW_CONNECT_MS = 3_000;
+const mcpRequests: Array<{ path: string; method: string; literal: string | undefined }> = [];
+
+/** One MCP server per path: `/<name>` offers the tool `<name>_ping`, `/denied` wants a sign-in. */
+const mcpServer = NodeHttp.createServer((request, response) => {
+  let body = "";
+  request.on("data", (chunk) => {
+    body += chunk;
+  });
+  request.on("end", () => {
+    const path = request.url ?? "/";
+    const literal = request.headers["x-literal"];
+    if (request.method !== "POST") {
+      response.writeHead(405).end();
+      return;
+    }
+    const message = JSON.parse(body) as JsonObject;
+    const method = String(message.method);
+    mcpRequests.push({ path, method, literal: Array.isArray(literal) ? literal[0] : literal });
+    if (path === "/denied") {
+      response.writeHead(401).end();
+      return;
+    }
+    if (message.id === undefined) {
+      response.writeHead(202).end();
+      return;
+    }
+    const answer: JsonObject =
+      method === "initialize"
+        ? {
+            result: {
+              protocolVersion: "2025-06-18",
+              capabilities: { tools: {} },
+              serverInfo: { name: "live", version: "1" },
+            },
+          }
+        : method === "tools/list"
+          ? {
+              result: {
+                tools: [
+                  {
+                    name: `${path.slice(1)}_ping`,
+                    description: "Answers.",
+                    inputSchema: { type: "object", properties: {} },
+                  },
+                ],
+              },
+            }
+          : { error: { code: -32601, message: "Method not found" } };
+    setTimeout(
+      () => {
+        response
+          .writeHead(200, { "content-type": "application/json" })
+          .end(JSON.stringify({ jsonrpc: "2.0", id: message.id, ...answer }));
+      },
+      path === "/slow" && method === "tools/list" ? SLOW_CONNECT_MS : 0,
+    );
+  });
+});
+const mcpListening = Promise.withResolvers<void>();
+mcpServer.listen(0, "127.0.0.1", mcpListening.resolve);
+await mcpListening.promise;
+const mcpUrl = `http://127.0.0.1:${(mcpServer.address() as NodeNet.AddressInfo).port}`;
+
 // ─── omp processes ──────────────────────────────────────────────────────────
 
 interface Omp {
@@ -204,7 +283,7 @@ interface Omp {
 
 const running: Omp[] = [];
 
-function startOmp(extraEnv: Record<string, string>): Omp {
+function startOmp(extraEnv: Record<string, string>, extension = extensionEntry): Omp {
   // A minimal environment: no provider keys leak in, and the user's home (where omp syncs its browser relay) stays
   // untouched.
   const env: Record<string, string> = {
@@ -216,7 +295,7 @@ function startOmp(extraEnv: Record<string, string>): Omp {
   };
   const child = NodeChildProcess.spawn(
     ompBin!,
-    ["--mode", "rpc-ui", "--no-session", "--extension", extensionEntry],
+    ["--mode", "rpc-ui", "--no-session", "--extension", extension],
     { cwd: dirs.project, env, stdio: ["pipe", "pipe", "pipe"] },
   );
   const lines: string[] = [];
@@ -289,12 +368,12 @@ function startOmp(extraEnv: Record<string, string>): Omp {
   return omp;
 }
 
-const widgetOf = (line: string): JsonObject | undefined => {
+const widgetOf = (line: string, widgetKey = WIDGET_KEY): JsonObject | undefined => {
   const frame = JSON.parse(line) as JsonObject;
   if (
     frame.type !== "extension_ui_request" ||
     frame.method !== "setWidget" ||
-    frame.widgetKey !== WIDGET_KEY
+    frame.widgetKey !== widgetKey
   ) {
     return undefined;
   }
@@ -390,6 +469,67 @@ const settle = async (client: Client, command: string, jobId: string): Promise<J
 };
 
 // ─── The test ───────────────────────────────────────────────────────────────
+
+/** The bridge extension adds T3's MCP servers to omp's own (`mcpExtensionSource.ts`). */
+async function userMcpServers(): Promise<void> {
+  begin("T3's MCP servers join omp's, replace the same name and wait for the first turn");
+  const ompMcpFile = NodePath.join(dirs.agent, "mcp.json");
+  const http = (name: string): JsonObject => ({ type: "http", url: `${mcpUrl}/${name}` });
+  NodeFS.writeFileSync(
+    ompMcpFile,
+    JSON.stringify({
+      mcpServers: { My_Server: http("replaced"), own: http("own"), off: http("off") },
+    }),
+  );
+  const serversFile = NodePath.join(scratch, "servers.json");
+  const t3Http = (name: string): JsonObject => ({
+    ...http(name),
+    // omp would otherwise read a value that names a variable as that variable.
+    headers: { "X-Literal": "HOME" },
+    headerPolicy: "origin-locked",
+  });
+  NodeFS.writeFileSync(
+    serversFile,
+    JSON.stringify({
+      servers: { "my-server": t3Http("t3"), slow: t3Http("slow"), denied: t3Http("denied") },
+      disabled: ["off"],
+    }),
+  );
+  const omp = startOmp({ [T3_OMP_USER_MCP_PATH_ENV]: serversFile }, bridgeEntry);
+  await omp.waitFor((line) => line.includes('"type":"ready"'), STARTUP_TIMEOUT_MS, "ready frame");
+  modelRequests.length = 0;
+  await omp.rpc({ type: "prompt", message: "hello" });
+  await omp.waitFor((line) => line.includes('"type":"agent_end"'), REQUEST_TIMEOUT_MS, "agent_end");
+
+  const reports: JsonObject[] = [];
+  for (const line of omp.lines) {
+    const report = widgetOf(line, OMP_MCP_STARTUP_WIDGET);
+    if (report) reports.push(report);
+  }
+  const started = asArray(reports.at(-1)?.servers, "startup report").map((server) =>
+    asObject(server, "server"),
+  );
+  log(`startup: ${JSON.stringify(started)}`);
+  const statusOf = (name: string) => started.find((server) => server.name === name);
+  for (const name of ["my-server", "slow", "own"]) {
+    NodeAssert.equal(statusOf(name)?.status, "connected", name);
+  }
+  NodeAssert.equal(statusOf("denied")?.status, "failed");
+  NodeAssert.equal(statusOf("denied")?.needsAuth, true);
+  const paths = new Set(mcpRequests.map((request) => request.path));
+  NodeAssert.ok(!paths.has("/replaced"), "omp's server of the same name is not connected");
+  NodeAssert.ok(!paths.has("/off"), "a server switched off in T3 is not connected");
+  NodeAssert.ok(
+    mcpRequests.every((request) => request.path !== "/t3" || request.literal === "HOME"),
+    "header values are sent as written",
+  );
+  const firstTurn = modelRequests.join("\n");
+  for (const tool of ["t3_ping", "slow_ping", "own_ping"]) {
+    NodeAssert.ok(firstTurn.includes(tool), `the first turn offers ${tool}`);
+  }
+  await omp.stop();
+  NodeFS.rmSync(ompMcpFile);
+}
 
 async function main(): Promise<void> {
   const socketPath = NodePath.join(dirs.socket, "s.sock");
@@ -762,6 +902,7 @@ async function main(): Promise<void> {
 let exitCode = 0;
 try {
   await main();
+  await userMcpServers();
   console.log("\nomp:live green");
 } catch (error) {
   exitCode = 1;
@@ -772,6 +913,7 @@ try {
 } finally {
   await Promise.all(running.map((omp) => omp.stop()));
   fakeModel.close();
+  mcpServer.close();
   if (process.env.OMP_LIVE_KEEP) console.log(`scratch kept: ${scratch}`);
   else NodeFS.rmSync(scratch, { recursive: true, force: true });
 }

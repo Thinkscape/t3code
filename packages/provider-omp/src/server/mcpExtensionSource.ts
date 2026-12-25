@@ -6,6 +6,16 @@ export const OMP_T3_MCP_EXTENSION_FILENAME = "omp-t3-mcp-extension.ts";
 export const T3_MCP_URL_ENV = "T3_MCP_URL";
 export const T3_MCP_BEARER_ENV = "T3_MCP_BEARER_TOKEN";
 export const T3_OMP_MCP_EXTENSION_PATH_ENV = "T3_OMP_MCP_EXTENSION_PATH";
+/**
+ * Path of a private JSON file (`OmpUserMcpServers`) with the MCP servers of T3's Tools settings.
+ * A file, not a variable: every command the agent runs inherits omp's environment.
+ */
+export const T3_OMP_USER_MCP_PATH_ENV = "T3_OMP_USER_MCP_PATH";
+/**
+ * Widget key under which the extension reports how omp's MCP servers started, as one JSON line:
+ * `{servers: [{name, status: "connected" | "failed", needsAuth}]}`. It is never shown.
+ */
+export const OMP_MCP_STARTUP_WIDGET = "t3-code:mcp-startup";
 /** Set while omp runs with `--plan-yolo`: the extension then holds plan submissions for review. */
 export const T3_OMP_PLAN_REVIEW_ENV = "T3_OMP_PLAN_REVIEW";
 export const OMP_PLAN_REVIEW_PROMPT = "Approve this plan and start implementing it?";
@@ -53,6 +63,8 @@ const PLAN_FEEDBACK_PROMPT = ${JSON.stringify(OMP_PLAN_FEEDBACK_PROMPT)};
 const PLAN_APPROVE = ${JSON.stringify(OMP_PLAN_APPROVE_OPTION)};
 const PLAN_REFINE = ${JSON.stringify(OMP_PLAN_REFINE_OPTION)};
 const TOOL_RESULT_WIDGET = ${JSON.stringify(OMP_T3_TOOL_RESULT_WIDGET)};
+const USER_MCP_PATH_ENV = ${JSON.stringify(T3_OMP_USER_MCP_PATH_ENV)};
+const MCP_STARTUP_WIDGET = ${JSON.stringify(OMP_MCP_STARTUP_WIDGET)};
 
 type JsonValue = string | number | boolean | null | JsonValue[] | { [key: string]: JsonValue };
 
@@ -233,11 +245,126 @@ function createMcpClient(endpoint: string, token: string) {
 // report their T3 tool calls through the top-level session's.
 let hostUi: { setWidget(key: string, lines: string[] | undefined): void } | undefined;
 
+type McpStartup = { name: string; status: "connected" | "failed"; needsAuth: boolean };
+type McpConfigs = { configs: Record<string, unknown>; sources: Record<string, unknown> };
+type McpStatusEvent = { type: string; serverName?: string; error?: string };
+type McpManager = {
+  loadConfigs?: (cwd: string, options?: unknown) => Promise<McpConfigs>;
+  addConnectionStatusListener(listener: (event: McpStatusEvent) => void): () => void;
+  waitForStartup?(timeoutMs: number): Promise<unknown>;
+};
+
+const mcpStartup = new Map<string, McpStartup>();
+// Resolves once every server T3 added has connected or failed, at the latest after
+// USER_MCP_WAIT_MS. omp itself holds the first turn for 1.5 seconds, too short for a remote
+// server's first connect; Codex and OpenCode sessions wait this long.
+const USER_MCP_WAIT_MS = 10_000;
+let userMcpSettled: Promise<void> | undefined;
+
+function reportMcpStartup() {
+  if (mcpStartup.size === 0) return;
+  hostUi?.setWidget(MCP_STARTUP_WIDGET, [JSON.stringify({ servers: [...mcpStartup.values()] })]);
+}
+
+// omp names a server's tools mcp__<server>_<tool> with the server name reduced like this, so two
+// names that reduce alike would collide.
+function mcpServerKey(name: string): string {
+  return name.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "");
+}
+
+const USER_MCP_INSTALLED = Symbol.for("t3-code.user-mcp");
+
+// Adds the servers of T3's Tools settings to what omp's own MCP discovery finds, so omp connects
+// them, gives them to subagents and asks for approval as it does for its own. As with Claude and
+// Codex, T3's server replaces omp's of the same name, and a server switched off in T3 is skipped.
+// omp has no API for this: it wraps the manager's config loader (omp:live checks it).
+async function addUserMcpServers(path: string) {
+  const { servers, disabled } = JSON.parse(await NodeFSP.readFile(path, "utf8")) as {
+    servers: Record<string, unknown>;
+    disabled: string[];
+  };
+  const failAll = () => {
+    for (const name of Object.keys(servers)) mcpStartup.set(name, { name, status: "failed", needsAuth: false });
+    reportMcpStartup();
+  };
+  try {
+    // Not a static import: an omp without this module must lose these servers, not the whole bridge.
+    const { MCPManager } = await import("@oh-my-pi/pi-coding-agent/mcp/manager");
+    const prototype = MCPManager.prototype as unknown as {
+      discoverAndConnect(this: McpManager, options?: unknown): Promise<unknown>;
+      [USER_MCP_INSTALLED]?: true;
+    };
+    // Subagents run this extension again in the same process and share the main session's manager.
+    if (prototype[USER_MCP_INSTALLED]) return;
+    const discover = prototype.discoverAndConnect;
+    if (typeof discover !== "function") throw new Error("omp's MCP manager has no discoverAndConnect");
+    const replaced = new Set(Object.keys(servers).map(mcpServerKey));
+    const skipped = new Set(disabled);
+    const adopted = new WeakSet<McpManager>();
+    prototype.discoverAndConnect = function (options) {
+      if (!adopted.has(this)) {
+        adopted.add(this);
+        const load = this.loadConfigs;
+        if (typeof load !== "function" || typeof this.addConnectionStatusListener !== "function") {
+          failAll();
+          return discover.call(this, options);
+        }
+        this.loadConfigs = async (cwd, loadOptions) => {
+          const loaded = await load(cwd, loadOptions);
+          const configs = { ...loaded.configs };
+          const sources = { ...loaded.sources };
+          for (const name of Object.keys(configs)) {
+            if (!skipped.has(name) && !replaced.has(mcpServerKey(name))) continue;
+            delete configs[name];
+            delete sources[name];
+          }
+          for (const [name, config] of Object.entries(servers)) {
+            configs[name] = config;
+            sources[name] = { provider: "t3-code", providerName: "T3 Code", path, level: "user" };
+          }
+          return { ...loaded, configs, sources };
+        };
+        const waiting = new Set(Object.keys(servers));
+        const settled = Promise.withResolvers<void>();
+        const timer = setTimeout(settled.resolve, USER_MCP_WAIT_MS);
+        if (waiting.size === 0) settled.resolve();
+        userMcpSettled = settled.promise.then(async () => {
+          clearTimeout(timer);
+          // A connected server's tools reach the session a moment after its status.
+          await this.waitForStartup?.(250);
+        });
+        this.addConnectionStatusListener((event) => {
+          if (event.serverName === undefined || (event.type !== "connected" && event.type !== "failed")) return;
+          waiting.delete(event.serverName);
+          if (waiting.size === 0) settled.resolve();
+          mcpStartup.set(event.serverName, {
+            name: event.serverName,
+            status: event.type,
+            // The error text can quote the server's address; T3 needs only whether to offer a sign-in.
+            needsAuth: event.type === "failed" && /\\b401\\b|unauthori[sz]ed|log in again/i.test(event.error ?? ""),
+          });
+          reportMcpStartup();
+        });
+      }
+      return discover.call(this, options);
+    };
+    prototype[USER_MCP_INSTALLED] = true;
+  } catch {
+    failAll();
+  }
+}
+
 export default async function t3McpExtension(omp: ExtensionAPI) {
   omp.on("session_start", (_event, ctx) => {
-    if (ctx.hasUI && ctx.agent?.kind !== "sub") hostUi = ctx.ui;
+    if (ctx.hasUI && ctx.agent?.kind !== "sub") {
+      hostUi = ctx.ui;
+      reportMcpStartup();
+    }
   });
+  const userMcpPath = env(USER_MCP_PATH_ENV);
+  if (userMcpPath !== undefined) await addUserMcpServers(userMcpPath);
   omp.on("input", async (event) => {
+    await userMcpSettled?.catch(() => undefined);
     if (!event.text.includes("$")) return;
     const commands = omp.getCommands().filter((command) => command.source === "skill");
     const blocks: string[] = [];

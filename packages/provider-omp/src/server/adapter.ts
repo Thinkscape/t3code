@@ -71,6 +71,7 @@ import type {
   OrchestrationV2ProviderTurnTokenUsage,
 } from "@t3tools/contracts/orchestrationV2";
 import { ProviderDriverKind, type ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { ProviderMcpSignInError } from "@t3tools/contracts/provider";
 import type { ProviderApprovalDecision } from "@t3tools/contracts/providerPolicy";
 import type { OmpSettings } from "../settings.ts";
 import * as Cause from "effect/Cause";
@@ -90,6 +91,7 @@ import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import { providerMessageTextWithAttachmentPaths } from "@t3tools/provider-core/server/attachmentPrompt";
 import { mcpToolPresentation } from "@t3tools/provider-core/server/mcpToolPresentation";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
+import { withCommandsOnFirstUse } from "@t3tools/provider-core/server/mcpSession";
 import {
   parseOmpCompactCommand,
   parseOmpScreenCommand,
@@ -127,6 +129,7 @@ import {
   buildOmpRpcLaunch,
   materializeOmpT3McpExtension,
   resolveOmpLaunchArgs,
+  writeOmpUserMcpServers,
 } from "./mcpInjection.ts";
 import {
   ompApprovalChoice,
@@ -137,6 +140,7 @@ import {
   type OmpApprovalPrompt,
   type OmpDeclinedApproval,
 } from "./approvals.ts";
+import { ompMcpStartupReport, ompMcpToolOrigin, type OmpMcpStartup } from "./mcpServers.ts";
 import {
   OMP_PLAN_APPROVE_OPTION,
   OMP_PLAN_REVIEW_PROMPT,
@@ -317,6 +321,12 @@ export function ompEditedFileName(args: unknown): string | undefined {
     /^\[([^\]\n]+?)#[0-9A-Za-z]+\]/.exec(recordString(args, "input") ?? "")?.[1]
   );
 }
+
+const ompMcpSignInError = (server: string) =>
+  new ProviderMcpSignInError({
+    server,
+    detail: `T3 Code couldn't sign in to ${server}, and OMP can't sign in to it for T3 Code. Check the server's address and OAuth client in Settings → Tools.`,
+  });
 
 function ompToolOutput(result: unknown, toolName: string): unknown {
   const rawContent = recordField(result, "content");
@@ -715,16 +725,27 @@ export const makeOmpAdapter = Effect.fn("makeOmpAdapter")(function* (options: Om
       if (!resolvedLaunchArgs.ok) {
         return yield* protocolError(resolvedLaunchArgs.message);
       }
+      const environment = {
+        ...options.environment,
+        ...ProviderAdapter.runtimePolicyEnvironment(input.runtimePolicy),
+        // PortScanner.AGENT_THREAD_ENV, as a literal because this package cannot reach apps/server.
+        T3CODE_THREAD_ID: input.threadId,
+      };
+      const ompMcpSession = yield* withCommandsOnFirstUse(mcpSession, {
+        agent: "omp",
+        cwd,
+        environment,
+      });
+      const userMcpPath = yield* provideCacheFs(
+        writeOmpUserMcpServers(ompMcpSession?.tools, input.threadId),
+      );
+      const userMcpServers = (mcpSession?.tools?.servers ?? []).map((server) => server.name);
       const launch = buildOmpRpcLaunch({
         launchArgs: resolvedLaunchArgs.args,
-        // PortScanner.AGENT_THREAD_ENV, as a literal because this package cannot reach apps/server.
-        environment: {
-          ...options.environment,
-          ...ProviderAdapter.runtimePolicyEnvironment(input.runtimePolicy),
-          T3CODE_THREAD_ID: input.threadId,
-        },
+        environment,
         mcpSession,
         extensionPath,
+        userMcpPath,
         screens: screensTransport,
         runtimeMode: input.runtimePolicy.runtimeMode,
         ...(isOmpPlanModeSelection(input.modelSelection)
@@ -997,6 +1018,29 @@ export const makeOmpAdapter = Effect.fn("makeOmpAdapter")(function* (options: Om
 
       const request = (record: OmpRpcRecord, timeoutMs = OMP_REQUEST_TIMEOUT_MS) =>
         connection.request(record, timeoutMs);
+
+      // How omp's MCP servers started, as last reported; servers can connect before the thread is
+      // registered, and offering a sign-in names it.
+      let mcpStartup: ReadonlyArray<OmpMcpStartup> = [];
+      const reportMcpStartup = Effect.fn("OmpAdapter.reportMcpStartup")(function* () {
+        const providerThreadId = threadState?.providerThread.id;
+        if (providerThreadId === undefined) return;
+        for (const { name, status, needsAuth } of mcpStartup) {
+          if (status === "connected") {
+            yield* mcpSessions.reportStartup(input.threadId, options.instanceId, name, null);
+            continue;
+          }
+          // T3 signs in to its own servers. omp's are signed in to in omp.
+          const signIn =
+            userMcpServers.includes(name) &&
+            (needsAuth ||
+              (yield* mcpSession?.gatewaySignInRequired?.(name) ?? Effect.succeed(false)));
+          yield* mcpSessions.reportStartup(input.threadId, options.instanceId, name, {
+            canDisable: true,
+            ...(signIn ? { signIn: { threadId: input.threadId, providerThreadId } } : {}),
+          });
+        }
+      });
 
       // The screens extension's latest report: which screen commands open an app card rather than
       // a failed one. omp runs `session_start` before it answers any command, so the first report
@@ -1754,7 +1798,7 @@ export const makeOmpAdapter = Effect.fn("makeOmpAdapter")(function* (options: Om
             ...shared,
             title: toolName,
             type: "dynamic_tool",
-            ...mcpToolPresentation({ toolName }),
+            ...mcpToolPresentation(ompMcpToolOrigin(toolName, userMcpServers) ?? { toolName }),
             toolName,
             input: args ?? {},
             ...(output === undefined ? {} : { output }),
@@ -3318,6 +3362,12 @@ export const makeOmpAdapter = Effect.fn("makeOmpAdapter")(function* (options: Om
           yield* Deferred.succeed(firstScreensReport, undefined);
           return;
         }
+        const startup = ompMcpStartupReport(event);
+        if (startup !== undefined) {
+          mcpStartup = startup;
+          yield* reportMcpStartup();
+          return;
+        }
         if (event["type"] === "t3.extension_status_reset") {
           const reset = extensionStatusReset;
           if (reset !== null && event["reset"] === reset) {
@@ -4203,6 +4253,7 @@ export const makeOmpAdapter = Effect.fn("makeOmpAdapter")(function* (options: Om
                 updatedAt: createdAt,
               };
         threadState = { providerThread, activeTurn: null };
+        yield* reportMcpStartup();
         const baselineEntries = yield* request({ type: "get_entries" }).pipe(
           Effect.orElseSucceed(() => undefined),
         );
@@ -4344,6 +4395,12 @@ export const makeOmpAdapter = Effect.fn("makeOmpAdapter")(function* (options: Om
           rpc: screensSocket,
           screens: () => screensReport?.screens ?? NO_OMP_SCREENS,
         }),
+        // T3 signs in to its servers itself. Without `reconnect` it then reopens the session, which
+        // connects a server that omp gave up on at startup.
+        mcpSignIn: {
+          start: ({ server }) => Effect.fail(ompMcpSignInError(server)),
+          complete: ({ server }) => Effect.fail(ompMcpSignInError(server)),
+        },
         hasPendingBackgroundWork: Effect.sync(hasBackgroundWork),
         hasPendingBackgroundWorkForThread: (providerThread, probeOptions) =>
           Effect.sync(

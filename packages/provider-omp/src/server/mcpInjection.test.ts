@@ -1,6 +1,7 @@
 import { expect, it } from "@effect/vitest";
 import { T3_OMP_PLAN_REVIEW_ENV } from "./mcpExtensionSource.ts";
-import { buildOmpRpcLaunch, resolveOmpLaunchArgs } from "./mcpInjection.ts";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import { buildOmpRpcLaunch, ompMcpServerConfig, resolveOmpLaunchArgs } from "./mcpInjection.ts";
 import { T3_OMP_SCREENS_SOCKET_ENV, T3_OMP_SCREENS_TOKEN_ENV } from "./screensExtension.ts";
 
 it.each([
@@ -48,6 +49,50 @@ it.each([
   const index = launch.args.indexOf("--approval-mode");
   expect(launch.args[index + 1]).toBe(approvalMode);
   expect(launch.args.lastIndexOf("--approval-mode")).toBe(index);
+});
+
+it("gives omp a server's values as written", () => {
+  const threadId = ThreadId.make("thread-mcp");
+  expect(
+    ompMcpServerConfig(
+      {
+        name: "local",
+        transport: {
+          type: "stdio",
+          command: "local-mcp",
+          args: ["--stdio"],
+          env: [{ name: "KEY", value: "!not-a-command", sensitive: true }],
+        },
+      },
+      threadId,
+    ),
+  ).toEqual({
+    type: "stdio",
+    command: "local-mcp",
+    args: ["--stdio"],
+    env: { KEY: "!not-a-command", T3CODE_THREAD_ID: threadId, T3CODE_MCP_SERVER: "1" },
+    envPolicy: "literal",
+  });
+  expect(
+    ompMcpServerConfig(
+      {
+        name: "remote",
+        transport: {
+          type: "http",
+          url: "https://remote.test/mcp",
+          headers: [{ name: "X-Key", value: "HOME", sensitive: true }],
+          oauth: { clientId: "client" },
+        },
+      },
+      threadId,
+    ),
+  ).toEqual({
+    type: "http",
+    url: "https://remote.test/mcp",
+    headers: { "X-Key": "HOME" },
+    headerPolicy: "origin-locked",
+    oauth: { clientId: "client" },
+  });
 });
 
 it("leaves omp's configured approval mode alone without a runtime mode", () => {
